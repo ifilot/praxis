@@ -13,6 +13,18 @@ any Python, and visualizes molecules and molecular orbitals in 3D.
 
 Praxis was called PyQInt-GUI up to version 0.2.
 
+## Download Praxis 1.0.0
+
+| Platform | Download |
+| --- | --- |
+| Windows x64 | [Windows installer (.exe)](https://github.com/ifilot/praxis/releases/download/v1.0.0/Praxis-Windows-Setup.exe) |
+| macOS on Apple Silicon | [macOS disk image (.dmg)](https://github.com/ifilot/praxis/releases/download/v1.0.0/Praxis-macOS-arm64.dmg) |
+| Linux | [Source archive (.tar.gz)](https://github.com/ifilot/praxis/archive/refs/tags/v1.0.0.tar.gz) · [Build instructions](#compilation) |
+
+The Windows and macOS packages set up Python on first launch and require
+internet access for that step. See the [1.0.0 release notes](https://github.com/ifilot/praxis/releases/tag/v1.0.0)
+for the full list of downloads and changes.
+
 ![Main window: the HOMO of benzene](docs/img/main.png)
 
 | Orbital gallery | Orbital bonding analysis |
