@@ -311,9 +311,9 @@ CalculationPanel::CalculationPanel(QWidget* parent) :
     this->spin_localization_seed->setValue(42);
     adv->addRow("Localization seed:", this->spin_localization_seed);
 
-    this->label_pyqint_note = new QLabel("Additional Hartree-Fock settings are available with PyQInt 1.6.");
-    this->label_pyqint_note->setWordWrap(true);
-    adv->addRow(this->label_pyqint_note);
+    this->label_vibration_stability = new QLabel("RHF frequencies require a stability-checked reference.");
+    this->label_vibration_stability->setWordWrap(true);
+    adv->addRow(this->label_vibration_stability);
 
     this->label_dft_note = new QLabel("PyDFT always uses DIIS acceleration, canonical orthogonalization "
                                       "and at most 100 SCF iterations.");
@@ -419,7 +419,8 @@ JobSpec CalculationPanel::get_spec() const {
         spec.eri_storage = this->combo_eri_storage->currentData().toString();
         spec.profile_eri = this->check_eri_profile->isChecked();
         spec.guess = this->combo_guess->currentData().toString();
-        spec.stability = spec.method != HFMethod::Restricted || this->check_stability->isChecked();
+        spec.stability = spec.type == JobType::VibrationalAnalysis || spec.method != HFMethod::Restricted ||
+                         this->check_stability->isChecked();
         spec.gradient = this->check_gradient->isChecked();
         spec.dipole = this->check_dipole->isChecked();
         spec.dipole_origin = {this->origin_coords[0]->value(), this->origin_coords[1]->value(),
@@ -558,8 +559,6 @@ void CalculationPanel::update_state() {
     const bool geomopt = type == JobType::GeometryOptimization;
     const bool vibrations = type == JobType::VibrationalAnalysis;
     const bool hf_options = !dft && !geomopt;
-    // Keep settings from a reopened result visible even when the current interpreter is older.
-    const bool show_hf_options = hf_options && (this->pyqint_16 || this->get_spec().requires_pyqint_16());
     const auto localization = (LocalizationMethod)this->combo_localization->currentData().toInt();
     const bool pipek = localization == LocalizationMethod::PipekMezey;
 
@@ -575,16 +574,15 @@ void CalculationPanel::update_state() {
     this->label_dft_note->setVisible(dft);
 
     set_item_enabled(this->combo_type, 1, restricted && !dft);
-    set_item_enabled(this->combo_type, 2, !dft && this->pyqint_16);
-    set_item_enabled(this->combo_localization, 1, restricted || this->pyqint_16);
-    set_item_enabled(this->combo_localization, 2, this->pyqint_16 && (!hf_options || this->salcs.isEmpty()));
-    this->label_pyqint_note->setVisible(!dft && !this->pyqint_16);
+    set_item_enabled(this->combo_type, 2, !dft);
+    set_item_enabled(this->combo_localization, 2, !hf_options || this->salcs.isEmpty());
+    this->label_vibration_stability->setVisible(vibrations && restricted);
     for(QWidget* field : std::initializer_list<QWidget*>{this->combo_eri_engine, this->combo_eri_storage,
             this->check_eri_profile, this->combo_guess, this->check_gradient, this->check_dipole, this->salc_controls}) {
-        set_row_visible(this->form_advanced, field, show_hf_options);
+        set_row_visible(this->form_advanced, field, hf_options);
     }
-    this->check_stability->setVisible(show_hf_options && restricted);
-    set_row_visible(this->form_advanced, this->dipole_origin, show_hf_options && this->check_dipole->isChecked());
+    this->check_stability->setVisible(hf_options && restricted && !vibrations);
+    set_row_visible(this->form_advanced, this->dipole_origin, hf_options && this->check_dipole->isChecked());
     set_row_visible(this->form_advanced, this->vibration_step, vibrations);
     set_row_visible(this->form_advanced, this->isotope_masses, vibrations);
     set_row_visible(this->form_advanced, this->combo_pm_population, pipek);
@@ -598,9 +596,6 @@ void CalculationPanel::update_state() {
     if(problem.isEmpty() && dft && this->environment_ready && !this->pydft_available) {
         problem = "PyDFT is not installed in the Python environment; install it via "
                   "Python → Manage environment → Use tested versions.";
-    }
-    if(problem.isEmpty() && this->environment_ready && !this->pyqint_16 && this->get_spec().requires_pyqint_16()) {
-        problem = "These settings require PyQInt 1.6. Choose an interpreter in Python → Manage environment → Advanced.";
     }
     this->label_validation->setText(problem);
     this->label_validation->setVisible(!problem.isEmpty() && !this->molecule.empty());
@@ -632,10 +627,9 @@ void CalculationPanel::set_running(bool _running) {
     this->update_state();
 }
 
-void CalculationPanel::set_environment_ready(bool ready, bool _pydft_available, bool _pyqint_16) {
+void CalculationPanel::set_environment_ready(bool ready, bool _pydft_available) {
     this->environment_ready = ready;
     this->pydft_available = _pydft_available;
-    this->pyqint_16 = _pyqint_16;
     this->update_state();
 }
 

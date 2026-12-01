@@ -34,9 +34,8 @@
  * shipped alongside the executable. uv downloads a standalone Python build
  * and installs the pinned PyQInt and PyDFT versions from PyPI into a virtual
  * environment in the user's application data folder. PyDFT is optional: an
- * environment without it (e.g. one installed by an older version of this
- * program) is ready for Hartree-Fock calculations only. Nothing is installed
- * system-wide and the user's own Python installation (if any) is ignored.
+ * environment with a supported PyQInt version can run Hartree-Fock calculations
+ * without PyDFT.
  *
  * Developers can bypass the managed environment by setting an interpreter
  * override in the settings dialog.
@@ -64,7 +63,6 @@ private:
 
     State state = State::Unknown;
     QString pyqint_version;
-    bool pyqint_16 = false;
     QString pydft_version;          // empty when PyDFT is not installed
     QString pydft_error;            // why PyDFT could not be imported
     QString python_version;
@@ -125,10 +123,6 @@ public:
         return this->pyqint_version;
     }
 
-    bool has_pyqint_16() const {
-        return is_ready() && pyqint_16;
-    }
-
     inline const QString& get_pydft_version() const {
         return this->pydft_version;
     }
@@ -148,7 +142,7 @@ public:
     }
 
     /**
-     * @brief Short description of the installed programs, e.g. "PyQInt 1.4.3 · PyDFT 1.0.0"
+     * @brief Short description of the installed programs, e.g. "PyQInt 1.6.0 · PyDFT 1.0.0"
      */
     QString programs_label() const;
 

@@ -33,6 +33,7 @@
 
 namespace {
 
+constexpr int UNSUPPORTED_PYQINT = 42;
 constexpr const char* VERIFY_MARKER_PYQINT = "PYQINT_VERSION=";
 constexpr const char* VERIFY_MARKER_PYDFT = "PYDFT_VERSION=";
 constexpr const char* VERIFY_MARKER_PYDFT_ERROR = "PYDFT_ERROR=";
@@ -163,18 +164,21 @@ void PythonEnvironment::set_state(State s) {
 }
 
 QStringList PythonEnvironment::verify_arguments() const {
-    // PyQInt is required; PyDFT is optional, hence imported inside a
-    // try-block (written with escape sequences to keep the command on one line)
     return {
         "-c",
-        QString("import sys, numpy, scipy, pyqint; "
-                "print('%1' + pyqint.__version__); "
-                "print('PRAXIS_PYQINT_16=' + str(int(hasattr(pyqint, 'PipekMezey') "
-                "and hasattr(pyqint, 'build_salcs') and hasattr(pyqint.HF, 'vibrational_frequencies')))); "
-                "exec('try:\\n import pydft\\n print(\\'%2\\' + pydft.__version__)\\n"
-                "except Exception as e:\\n print(\\'%3\\' + repr(e))'); "
+        QString("import sys, numpy, scipy, pyqint\n"
+                "from packaging.version import Version\n"
+                "print('%1' + pyqint.__version__)\n"
+                "if Version(pyqint.__version__) < Version('%5'):\n"
+                "    sys.exit(%6)\n"
+                "try:\n"
+                "    import pydft\n"
+                "    print('%2' + pydft.__version__)\n"
+                "except Exception as e:\n"
+                "    print('%3' + repr(e))\n"
                 "print('%4' + sys.version.split()[0])")
-            .arg(VERIFY_MARKER_PYQINT, VERIFY_MARKER_PYDFT, VERIFY_MARKER_PYDFT_ERROR, VERIFY_MARKER_PYTHON)
+            .arg(VERIFY_MARKER_PYQINT, VERIFY_MARKER_PYDFT, VERIFY_MARKER_PYDFT_ERROR,
+                 VERIFY_MARKER_PYTHON, PYQINT_MIN_VERSION).arg(UNSUPPORTED_PYQINT)
     };
 }
 
@@ -194,8 +198,6 @@ void PythonEnvironment::parse_verify_output(const QString& text) {
     for(const QString& line : text.split(QRegularExpression("[\r\n]+"), Qt::SkipEmptyParts)) {
         if(line.startsWith(VERIFY_MARKER_PYQINT)) {
             this->pyqint_version = line.mid(QString(VERIFY_MARKER_PYQINT).size()).trimmed();
-        } else if(line.startsWith("PRAXIS_PYQINT_16=")) {
-            this->pyqint_16 = line.endsWith("=1");
         } else if(line.startsWith(VERIFY_MARKER_PYDFT)) {
             this->pydft_version = line.mid(QString(VERIFY_MARKER_PYDFT).size()).trimmed();
         } else if(line.startsWith(VERIFY_MARKER_PYDFT_ERROR)) {
@@ -212,7 +214,6 @@ void PythonEnvironment::check() {
     }
 
     this->pyqint_version.clear();
-    this->pyqint_16 = false;
     this->pydft_version.clear();
     this->pydft_error.clear();
     this->python_version.clear();
@@ -400,6 +401,11 @@ void PythonEnvironment::on_process_finished(int exit_code, QProcess::ExitStatus 
         this->last_error = is_verify ?
             "PyQInt could not be imported in the Python environment." :
             QString("Step '%1' failed (exit code %2).").arg(step.description).arg(exit_code);
+        if(is_verify && status == QProcess::NormalExit && exit_code == UNSUPPORTED_PYQINT) {
+            this->parse_verify_output(this->step_output);
+            this->last_error = QString("Praxis requires PyQInt %1 or later. This interpreter has %2.")
+                .arg(PYQINT_MIN_VERSION, this->pyqint_version);
+        }
         emit output(this->last_error + "\n");
         this->set_state(State::Broken);
         emit finished(false, this->last_error);

@@ -28,8 +28,7 @@ Praxis was called PyQInt-GUI up to version 0.2.
   functional (see [PyQInt and PyDFT](#pyqint-and-pydft) for the limitations)
 * Geometry optimization (Hartree-Fock) with an interactive trajectory viewer
 * Foster-Boys and Pipek-Mezey localization of occupied orbitals, during a
-  calculation or from a saved result. PyQInt 1.6 adds Pipek-Mezey and
-  separate α and β localization for unrestricted results.
+  calculation or from a saved result. Both methods localize the α and β orbitals of unrestricted results separately.
 * Molecular-orbital isosurfaces (isovalue chosen automatically to enclose a
   given fraction of the density, or set manually)
 * Orbital gallery: all (or a range of) orbitals in a grid that rotates as one,
@@ -61,20 +60,20 @@ is not available:
 | Elements | all in the basis set | H to Ar (integration grids) |
 | Functionals | – | SVWN5 (LDA), PBE (GGA) |
 | SCF settings | max. iterations, tolerance, DIIS, orthogonalization | tolerance and angular grid; always DIIS, canonical orthogonalization, at most 100 iterations |
-| Foster-Boys localization | RHF and UHF (UHF requires PyQInt 1.6) | yes |
-| Pipek-Mezey localization | RHF and UHF with PyQInt 1.6 | with PyQInt 1.6 |
-| Vibrational analysis | RHF and UHF with PyQInt 1.6 | – |
+| Foster-Boys localization | RHF and UHF | yes |
+| Pipek-Mezey localization | RHF and UHF | yes |
+| Vibrational analysis | RHF and UHF | – |
 
 PyDFT does not report whether the SCF converged; the GUI flags a DFT result as
 not converged when the last energy change exceeds the tolerance.
 
 ### PyQInt 1.6 features
 
-Praxis detects the new APIs in the selected Python interpreter. To try the
-development checkout, install it into a Python environment with
-`python -m pip install /path/to/pyqint`, then select that interpreter in
-**Python → Manage environment → Advanced**. The managed environment uses
-the published version pinned in `CMakeLists.txt`.
+Calculations require PyQInt 1.6.0 or later. The managed environment installs
+PyQInt 1.6.0. Select **Repair** in **Python → Manage environment** to upgrade an
+older managed installation. To use a development build, install it with
+`python -m pip install /path/to/pyqint` and select that interpreter under
+**Advanced**. Saved results from earlier versions can still be opened.
 
 * **Advanced settings** offers ERI engine selection, dense or packed storage,
   optional profiling of a separate ERI build, initial SCF guesses, and the RHF
@@ -85,7 +84,8 @@ the published version pinned in `CMakeLists.txt`.
   a configurable origin in bohr, and Cartesian position matrices. Gradients
   are in hartree per bohr and are the negative of the physical forces.
 * Choose **Vibrational analysis** at the geometry of interest. Use an
-  optimized geometry for equilibrium frequencies. The **Vibrations** tab
+  optimized geometry for equilibrium frequencies. RHF frequency calculations
+  require a converged, stability-checked reference. The **Vibrations** tab
   lists frequencies in cm⁻¹ and animates the selected mode. Negative values
   denote imaginary modes. The Cartesian Hessian is exportable from
   **Matrices**. Optional isotope masses are entered in atom order.
@@ -115,9 +115,8 @@ PyDFT versions in a private folder:
 
 Any Python installation already on the computer is left untouched. The
 environment can be updated, reset or replaced by your own interpreter via
-**Python → Manage environment**. An environment installed by an earlier
-version (PyQInt only) keeps working for Hartree-Fock; click **Use tested
-versions** to add PyDFT.
+**Python → Manage environment**. An environment with a supported PyQInt version can run Hartree-Fock
+without PyDFT. Click **Use tested versions** in the managed environment to add PyDFT.
 
 Every calculation runs in its own folder (**File → Show job folders**)
 containing:
@@ -190,7 +189,7 @@ are opt-in.
 # (script_end_to_end_dft is skipped when PyDFT is not installed)
 PRAXIS_TEST_PYTHON=/path/to/python ./build/test/praxis_test script_end_to_end localization_end_to_end script_end_to_end_dft script_end_to_end_pyqint_16
 
-# install the managed environment with uv and run an HF and a DFT job (downloads ~300 MB)
+# install the managed environment with uv and run HF, DFT and the PyQInt 1.6 feature tests (downloads ~300 MB)
 PRAXIS_TEST_UV=/path/to/uv ./build/test/praxis_test environment_install_and_run
 ```
 

@@ -103,8 +103,6 @@ struct JobSpec {
     QJsonObject salcs;
     LocalizationSettings localization;
 
-    bool requires_pyqint_16() const;
-
     /**
      * @brief Number of electrons
      */

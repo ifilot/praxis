@@ -52,6 +52,7 @@
 #include "calculation/job_script_writer.h"
 #include "calculation/job_spec.h"
 #include "data/molecule.h"
+#include "gui/calculation_panel.h"
 #include "gui/scene.h"
 #include "gui/results_panel.h"
 #include "orbitals/marching_cubes.h"
@@ -397,14 +398,17 @@ private slots:
         spec.multiplicity = 1;
         QVERIFY(!spec.validate().isEmpty());
 
-        // Unrestricted Foster-Boys needs the newer backend.
+        // Foster-Boys supports both spin treatments on the minimum backend.
         spec.charge = 0;
         spec.localization.method = LocalizationMethod::FosterBoys;
         QVERIFY(spec.validate().isEmpty());
-        QVERIFY(spec.requires_pyqint_16());
         spec.method = HFMethod::Restricted;
         QVERIFY(spec.validate().isEmpty());
-        QVERIFY(!spec.requires_pyqint_16());
+        spec.type = JobType::VibrationalAnalysis;
+        spec.stability = false;
+        QVERIFY(spec.validate().contains("stability"));
+        spec.type = JobType::SinglePoint;
+        QVERIFY(spec.validate().isEmpty());
 
         // no geometry optimization for a single atom
         spec.molecule = Molecule::from_xyz_string("1\nhe\nHe 0 0 0\n", "he");
@@ -676,13 +680,12 @@ private slots:
         if(python.isEmpty()) {
             QSKIP("PRAXIS_TEST_PYTHON not set");
         }
-        QProcess proc;
-        proc.start(python, {"-c", "from pyqint import PipekMezey, build_salcs"});
-        QVERIFY(proc.waitForFinished(60000));
-        if(proc.exitCode() != 0) {
-            QSKIP("PyQInt 1.6 is required");
-        }
+        verify_pyqint_16(python);
+    }
 
+private:
+    static void verify_pyqint_16(const QString& python) {
+        QProcess proc;
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
         proc.setWorkingDirectory(dir.path());
@@ -783,8 +786,35 @@ private slots:
         QVERIFY(localized->find_orbital_set("Pipek-Mezey (β)") >= 0);
         QCOMPARE(localized->localizations.size(), size_t(4));
         QCOMPARE(localized->total_energy(), uhf->total_energy());
+
+        // A saved N2 job with the core guess and stability disabled used to
+        // export the higher-state energy alongside lower-state frequencies.
+        CalculationPanel controls;
+        controls.set_molecule(Molecule::from_xyz_file(":/assets/molecules/n2.xyz"));
+        JobResult previous;
+        previous.vibrations.emplace();
+        previous.job = {{"guess", "core"}, {"stability", false}};
+        controls.load_settings(previous);
+        const auto nitrogen = controls.get_spec();
+        QCOMPARE(nitrogen.type, JobType::VibrationalAnalysis);
+        QCOMPARE(nitrogen.guess, QString("core"));
+        QVERIFY(nitrogen.stability);
+        QVERIFY(nitrogen.validate().isEmpty());
+        QVERIFY(JobScriptWriter::write_job_directory(nitrogen, dir.path()).isEmpty());
+        proc.start(python, {"-u", "job.py"});
+        QVERIFY(proc.waitForFinished(180000));
+        QVERIFY2(proc.exitCode() == 0, proc.readAllStandardError().constData());
+        const auto n2 = JobResult::load(path);
+        QVERIFY(n2->job["stability"].toBool());
+        QVERIFY(n2->converged && n2->stable.value_or(false));
+        QVERIFY(n2->stability_restarts > 0);
+        QVERIFY(std::abs(n2->total_energy() + 107.49896758) < 1e-6);
+        QVERIFY(n2->vibrations);
+        QCOMPARE(n2->vibrations->frequencies.size(), size_t(1));
+        QVERIFY(std::abs(n2->vibrations->frequencies[0] - 2858.99) < 1.0);
     }
 
+private slots:
     /**
      * @brief Full workflow: bootstrap the managed environment with uv and
      *        run a job through JobRunner
@@ -863,6 +893,8 @@ private slots:
         QVERIFY2(dft_spy.front().at(0).toBool(), qPrintable(dft_spy.front().at(1).toString()));
         QVERIFY(dft_iter_spy.size() > 3);
         QVERIFY(JobResult::load(dft_spy.front().at(2).toString())->is_dft());
+
+        verify_pyqint_16(env.python_executable());
 
         QDir(PythonEnvironment::root_directory()).removeRecursively();
         QDir(JobRunner::jobs_directory()).removeRecursively();

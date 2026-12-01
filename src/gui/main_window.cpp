@@ -398,8 +398,7 @@ void MainWindow::load_result(const QString& filename, const QString& job_dir, bo
 void MainWindow::update_analysis_actions() {
     const auto& result = this->results_panel->get_result();
     const bool available = this->environment->is_ready() && !this->runner->is_running();
-    const bool can_localize = result && available &&
-        (this->environment->has_pyqint_16() || (!result->is_unrestricted() && !result->has_salcs()));
+    const bool can_localize = result && available;
 
     if(this->action_gallery != nullptr) {
         this->action_gallery->setEnabled((bool)result);
@@ -472,7 +471,7 @@ void MainWindow::localize_orbitals() {
     auto* form = new QFormLayout(&dialog);
     auto* method = new QComboBox;
     method->addItem("Foster-Boys", (int)LocalizationMethod::FosterBoys);
-    if(this->environment->has_pyqint_16() && !result->has_salcs()) {
+    if(!result->has_salcs()) {
         method->addItem("Pipek-Mezey", (int)LocalizationMethod::PipekMezey);
     }
     form->addRow("Method:", method);
@@ -644,8 +643,7 @@ void MainWindow::on_environment_state_changed() {
             this->status_environment->setStyleSheet(QString());
     }
     this->status_environment->setText(text);
-    this->calculation_panel->set_environment_ready(this->environment->is_ready(), this->environment->has_pydft(),
-                                                  this->environment->has_pyqint_16());
+    this->calculation_panel->set_environment_ready(this->environment->is_ready(), this->environment->has_pydft());
     this->update_analysis_actions();
 }
 

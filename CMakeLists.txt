@@ -10,7 +10,12 @@ project(praxis VERSION 1.0.0 LANGUAGES CXX)
 # =========================
 # The PyQInt and PyDFT versions that are installed into the managed Python
 # environment. Every release of the GUI is tested against exactly these versions.
-set(PYQINT_PINNED_VERSION "1.4.3" CACHE STRING "PyQInt version installed into the managed environment")
+set(PYQINT_MIN_VERSION "1.6.0")
+if(DEFINED PYQINT_PINNED_VERSION AND PYQINT_PINNED_VERSION VERSION_LESS PYQINT_MIN_VERSION)
+    message(STATUS "Updating obsolete managed PyQInt pin to ${PYQINT_MIN_VERSION}")
+    unset(PYQINT_PINNED_VERSION CACHE)
+endif()
+set(PYQINT_PINNED_VERSION "${PYQINT_MIN_VERSION}" CACHE STRING "PyQInt version installed into the managed environment")
 set(PYDFT_PINNED_VERSION "1.0.0" CACHE STRING "PyDFT version installed into the managed environment")
 set(PYTHON_MANAGED_VERSION "3.12" CACHE STRING "Python version installed into the managed environment")
 

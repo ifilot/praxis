@@ -17,12 +17,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Fixed
 
+- Require a stable, converged RHF reference for vibrational analyses and match the reference SCF thresholds to the frequency calculation.
 - Corrected MOBI to resolve the Mayer bond index by default and added the Löwdin-basis Wiberg index. Both can be evaluated from existing results.
 - Reserve each new calculation directory atomically so concurrent Praxis sessions keep their jobs separate.
 - Validate that each geometry optimization frame has an energy before opening it for playback.
 
 ### Changed
 
+- Require PyQInt 1.6.0 or later and run the advanced feature tests against the managed installation in Linux CI.
 - Publish the Windows and macOS installers together after all three platform checks pass.
 
 ## [0.4.0] - 2026-10-12

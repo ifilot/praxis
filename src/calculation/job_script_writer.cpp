@@ -191,8 +191,8 @@ QString JobScriptWriter::generate(const JobSpec& spec) {
         if(spec.guess != "sad") {
             out << "    'guess': " << python_string(spec.guess) << ",\n";
         }
-        if(!spec.stability) {
-            out << "    'stability': False,\n";
+        if(restricted && (vibrations || !spec.stability)) {
+            out << "    'stability': " << (vibrations ? "True" : "False") << ",\n";
         }
         if(spec.dipole) {
             out << "    'dipole_origin': [" << python_float(spec.dipole_origin.x) << ", "
@@ -246,6 +246,9 @@ QString JobScriptWriter::generate(const JobSpec& spec) {
     } else {
         out << "# --- Hartree-Fock calculation ---\n"
             << "progress('scf')\n";
+        if(vibrations) {
+            out << "scf_tolerance = min(JOB['tolerance'], 1e-12)\n";
+        }
         out << "hf = HF(mol, " << hf_basis;
         if(spec.eri_engine != "hellsing" || spec.eri_storage != "dense") {
             out << ", eri_engine=JOB['eri_engine'], eri_storage=JOB['eri_storage']";
@@ -256,13 +259,14 @@ QString JobScriptWriter::generate(const JobSpec& spec) {
         }
         out << "    itermax=JOB['itermax'],\n"
             << "    use_diis=JOB['use_diis'],\n"
-            << "    tolerance=JOB['tolerance'],\n"
+            << (vibrations ? "    tolerance=scf_tolerance, tolerance_grad=1e-8,\n" :
+                             "    tolerance=JOB['tolerance'],\n")
             << "    ortho=JOB['ortho'],\n"
             << "    verbose=True,\n";
         if(spec.guess != "sad") {
             out << "    guess=JOB['guess'],\n";
         }
-        if(restricted && !spec.stability) {
+        if(restricted && (vibrations || !spec.stability)) {
             out << "    stability=JOB['stability'],\n";
         }
         if(spec.gradient) {
@@ -278,6 +282,9 @@ QString JobScriptWriter::generate(const JobSpec& spec) {
             out << "position_integrals = PyQInt().build_dipole_openmp(res['cgfs'], origin=JOB['dipole_origin'])\n\n";
         }
         if(vibrations) {
+            out << "if not res['converged']" << (restricted ? " or not res['stable']" : "") << ":\n"
+                << "    raise RuntimeError('Vibrational analysis requires a converged"
+                << (restricted ? ", stable RHF" : " UHF") << " reference.')\n\n";
             out << "# --- harmonic analysis at the supplied geometry ---\n"
                 << "progress('vibrations')\n"
                 << "vibrations = hf.vibrational_frequencies(\n";
@@ -286,7 +293,7 @@ QString JobScriptWriter::generate(const JobSpec& spec) {
             }
             out << "    step=JOB['vibration_step'], masses=JOB.get('isotope_masses'),\n"
                 << "    itermax=JOB['itermax'], use_diis=JOB['use_diis'], ortho=JOB['ortho'],\n"
-                << "    tolerance=min(JOB['tolerance'], 1e-12),\n"
+                << "    tolerance=scf_tolerance, tolerance_grad=1e-8,\n"
                 << "    orbc_init=" << (restricted ? "res['orbc']" :
                                        "{'alpha': res['orbc_alpha'], 'beta': res['orbc_beta']}") << ",\n"
                 << ")\n\n";

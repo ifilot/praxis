@@ -50,7 +50,6 @@ private:
     bool running = false;
     bool environment_ready = false;
     bool pydft_available = false;
-    bool pyqint_16 = false;
 
     QLabel* label_molecule;
     QPushButton* button_library;
@@ -76,7 +75,7 @@ private:
     QComboBox* combo_gtol;
     QComboBox* combo_grid;
     QLabel* label_dft_note;
-    QLabel* label_pyqint_note;
+    QLabel* label_vibration_stability;
     QComboBox* combo_eri_engine;
     QComboBox* combo_eri_storage;
     QCheckBox* check_eri_profile;
@@ -119,7 +118,7 @@ public slots:
      */
     void load_settings(const JobResult& result);
     void set_running(bool running);
-    void set_environment_ready(bool ready, bool pydft_available, bool pyqint_16);
+    void set_environment_ready(bool ready, bool pydft_available);
     void set_status(const QString& text);
     void on_scf_iteration(int iteration, double energy);
     void on_optimization_step(int step, double energy);

@@ -43,10 +43,10 @@ jobs:
 
       # Full workflow as experienced by a user: install the managed Python
       # environment with uv, then run a calculation through the job runner
-      - name: Environment and job integration test
+      - name: Managed installation, HF, DFT and PyQInt 1.6 feature tests
         run: |
           bash scripts/fetch-uv.sh x86_64-unknown-linux-gnu "$RUNNER_TEMP/uv"
-          QT_QPA_PLATFORM=offscreen PRAXIS_TEST_UV="$RUNNER_TEMP/uv/uv" \
+          OMP_NUM_THREADS=2 OPENBLAS_NUM_THREADS=1 QT_QPA_PLATFORM=offscreen PRAXIS_TEST_UV="$RUNNER_TEMP/uv/uv" \
             ./build/test/praxis_test environment_install_and_run
 
   windows-mingw:

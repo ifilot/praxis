@@ -94,11 +94,6 @@ QString JobRunner::start(const JobSpec& spec) {
         return "PyDFT is not installed in the Python environment. Open Python → Manage environment "
                "and click 'Use tested versions' to install it.";
     }
-    if(spec.requires_pyqint_16() && !this->environment->has_pyqint_16()) {
-        return "These settings require a Python interpreter with PyQInt 1.6 or later. "
-               "Choose one in Python → Manage environment → Advanced.";
-    }
-
     // create a unique job directory
     const QString stamp = QDateTime::currentDateTime().toString("yyyyMMdd-HHmmss");
     const QString base = QString("%1-%2").arg(stamp, sanitize(spec.molecule.get_name()));
@@ -138,10 +133,6 @@ QString JobRunner::start_localization(const QString& _result_file, const Localiz
 
     try {
         const auto result = JobResult::load(_result_file);
-        if((result->is_unrestricted() || result->has_salcs() || settings.method == LocalizationMethod::PipekMezey) &&
-           !this->environment->has_pyqint_16()) {
-            return "This localization requires PyQInt 1.6 or later.";
-        }
         if(result->has_salcs() && settings.method == LocalizationMethod::PipekMezey) {
             return "Pipek-Mezey requires an atom-centered basis.";
         }

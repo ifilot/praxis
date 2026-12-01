@@ -33,19 +33,6 @@ QString localization_label(LocalizationMethod method) {
     return {};
 }
 
-bool JobSpec::requires_pyqint_16() const {
-    if(localization.method == LocalizationMethod::PipekMezey) {
-        return true;
-    }
-    if(is_dft()) {
-        return false;
-    }
-    return type == JobType::VibrationalAnalysis || gradient || dipole || profile_eri ||
-           eri_engine != "hellsing" || eri_storage != "dense" || guess != "sad" || !stability ||
-           !salcs.isEmpty() ||
-           (method == HFMethod::Unrestricted && localization.method != LocalizationMethod::None);
-}
-
 QString JobSpec::validate() const {
     if(this->molecule.empty()) {
         return "No molecule has been loaded.";
@@ -101,6 +88,9 @@ QString JobSpec::validate() const {
         return "These Hartree-Fock options are available for single points and vibrational analyses.";
     }
     if(type == JobType::VibrationalAnalysis) {
+        if(method == HFMethod::Restricted && !stability) {
+            return "RHF vibrational analysis requires a stability-checked reference.";
+        }
         if(molecule.size() < 2) {
             return "A vibrational analysis requires at least two atoms.";
         }
