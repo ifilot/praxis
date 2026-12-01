@@ -32,6 +32,7 @@
 #include <QStandardPaths>
 
 #include "job_script_writer.h"
+#include "job_result.h"
 #include "python_environment.h"
 
 namespace {
@@ -42,6 +43,7 @@ const QRegularExpression RE_SCF_ITERATION(R"(Iteration:\s*(\d+)\s*\|\s*Energy:\s
 const QRegularExpression RE_DFT_ITERATION(R"(^\s*(\d+)\s*\|\s*E\s*=\s*([-+0-9.eE]+)\s*\|\s*dE)");
 const QRegularExpression RE_GEOMOPT_STEP(R"(GEOMETRY OPTIMIZATION STEP\s+(\d+))");
 const QRegularExpression RE_GEOMOPT_TOTAL(R"(^\s*TOTAL:\s*([-+0-9.eE]+))");
+const QRegularExpression RE_MEMORY_ERROR(R"((?:^|\n)MemoryError:\s*([^\r\n]+))");
 
 QString sanitize(const QString& name) {
     QString result = name.simplified().toLower();
@@ -92,14 +94,20 @@ QString JobRunner::start(const JobSpec& spec) {
         return "PyDFT is not installed in the Python environment. Open Python → Manage environment "
                "and click 'Use tested versions' to install it.";
     }
-
     // create a unique job directory
     const QString stamp = QDateTime::currentDateTime().toString("yyyyMMdd-HHmmss");
-    QString dirname = QString("%1-%2").arg(stamp, sanitize(spec.molecule.get_name()));
+    const QString base = QString("%1-%2").arg(stamp, sanitize(spec.molecule.get_name()));
     QDir root(jobs_directory());
+    if(!root.mkpath(".")) {
+        return QString("Cannot create jobs directory %1").arg(root.absolutePath());
+    }
+    QString dirname = base;
     int suffix = 1;
-    while(root.exists(dirname)) {
-        dirname = QString("%1-%2-%3").arg(stamp, sanitize(spec.molecule.get_name())).arg(++suffix);
+    while(!root.mkdir(dirname)) {
+        if(!root.exists(dirname)) {
+            return QString("Cannot create job directory %1").arg(root.filePath(dirname));
+        }
+        dirname = QString("%1-%2").arg(base).arg(++suffix);
     }
     this->job_dir = root.filePath(dirname);
 
@@ -114,13 +122,24 @@ QString JobRunner::start(const JobSpec& spec) {
     return QString();
 }
 
-QString JobRunner::start_localization(const QString& _result_file, int seed, int runners) {
+QString JobRunner::start_localization(const QString& _result_file, const LocalizationSettings& settings) {
     const QString problem = this->check_can_start();
     if(!problem.isEmpty()) {
         return problem;
     }
+    if(settings.method == LocalizationMethod::None || settings.runners < 1) {
+        return "Select a localization method and at least one runner.";
+    }
 
-    const QString err = JobScriptWriter::write_localization_script(_result_file, seed, runners);
+    try {
+        const auto result = JobResult::load(_result_file);
+        if(result->has_salcs() && settings.method == LocalizationMethod::PipekMezey) {
+            return "Pipek-Mezey requires an atom-centered basis.";
+        }
+    } catch(const std::exception& e) {
+        return QString::fromUtf8(e.what());
+    }
+    const QString err = JobScriptWriter::write_localization_script(_result_file, settings);
     if(!err.isEmpty()) {
         return err;
     }
@@ -262,7 +281,9 @@ void JobRunner::on_finished(int exit_code, QProcess::ExitStatus status) {
     } else if(status != QProcess::NormalExit) {
         msg = "The Python process crashed.";
     } else if(exit_code != 0) {
-        msg = QString("The calculation failed (exit code %1); see the output log for details.").arg(exit_code);
+        const auto memory_error = RE_MEMORY_ERROR.match(this->log);
+        msg = memory_error.hasMatch() ? memory_error.captured(1) :
+            QString("The calculation failed (exit code %1); see the output log for details.").arg(exit_code);
     } else if(!QFileInfo::exists(this->result_file)) {
         msg = "The calculation finished but did not produce a result file.";
     } else {

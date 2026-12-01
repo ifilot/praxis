@@ -23,6 +23,7 @@
 
 #include <QJsonObject>
 #include <QWidget>
+#include <array>
 
 #include "calculation/job_result.h"
 #include "calculation/job_spec.h"
@@ -33,6 +34,7 @@ class QDoubleSpinBox;
 class QFormLayout;
 class QGroupBox;
 class QLabel;
+class QLineEdit;
 class QPushButton;
 class QSpinBox;
 class LinePlotWidget;
@@ -61,7 +63,7 @@ private:
     QComboBox* combo_basis;
     QSpinBox* spin_charge;
     QSpinBox* spin_multiplicity;
-    QCheckBox* check_fosterboys;
+    QComboBox* combo_localization;
 
     QPushButton* button_advanced;
     QGroupBox* group_advanced;
@@ -73,6 +75,25 @@ private:
     QComboBox* combo_gtol;
     QComboBox* combo_grid;
     QLabel* label_dft_note;
+    QLabel* label_vibration_stability;
+    QComboBox* combo_eri_engine;
+    QComboBox* combo_eri_storage;
+    QCheckBox* check_eri_profile;
+    QComboBox* combo_guess;
+    QCheckBox* check_stability;
+    QCheckBox* check_gradient;
+    QCheckBox* check_dipole;
+    QWidget* dipole_origin;
+    std::array<QDoubleSpinBox*, 3> origin_coords;
+    QDoubleSpinBox* vibration_step;
+    QLineEdit* isotope_masses;
+    QComboBox* combo_pm_population;
+    QCheckBox* check_pm_frozen_core;
+    QSpinBox* spin_localization_runners;
+    QSpinBox* spin_localization_seed;
+    QWidget* salc_controls;
+    QLabel* label_salcs;
+    QJsonObject salcs;
 
     QLabel* label_validation;
     QPushButton* button_run;

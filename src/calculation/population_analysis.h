@@ -33,18 +33,19 @@
  *
  *     X_k = f * sum_{i in A} sum_{j in B} C_ik M_ij C_jk
  *
- * with M the Fock (MOHP), overlap (MOOP) or density (MOBI) matrix and
+ * with M the Fock (MOHP) or overlap (MOOP) matrix and
  * f = 2 for restricted orbitals (spin degeneracy) and f = 1 for the alpha
  * and beta orbitals of an unrestricted calculation. This is identical to
- * pyqint.PopulationAnalysis.mohp(), moop() and mobi(), and extends it to
- * unrestricted calculations using the spin-resolved matrices.
+ * pyqint.PopulationAnalysis.mohp() and moop(). MOBI resolves the Mayer
+ * or Wiberg bond index using the same definitions as PyQInt.
  */
 namespace PopulationAnalysis {
 
 enum class Kind {
     Hamilton,       // MOHP: negative = bonding
     Overlap,        // MOOP: positive = bonding
-    BondIndex,      // MOBI: positive = bonding
+    BondIndex,      // MOBI: Mayer
+    Wiberg,         // MOBI: Wiberg (Löwdin basis)
 };
 
 struct PairPopulation {
@@ -52,6 +53,7 @@ struct PairPopulation {
     double occupied_sum = 0.0;      // sum over the occupied orbitals
     QString matrix_key;             // matrix used, e.g. "fock"
     double spin_factor = 2.0;
+    std::optional<double> total_bond_index; // alpha + beta for UHF
 };
 
 /**

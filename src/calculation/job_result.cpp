@@ -161,6 +161,8 @@ std::shared_ptr<JobResult> JobResult::parse(const QByteArray& data) {
         bf.center = to_vec3(bobj["center"]);
         bf.atom = bobj["atom"].toInt(-1);
         bf.label = bobj["label"].toString().toStdString();
+        bf.normalization = bobj["normalization"].toDouble(1.0);
+        const QJsonArray centers = bobj["primitive_centers"].toArray();
         for(const auto& g : bobj["gtos"].toArray()) {
             const QJsonArray p = g.toArray();
             if(p.size() != 5) {
@@ -168,6 +170,14 @@ std::shared_ptr<JobResult> JobResult::parse(const QByteArray& data) {
             }
             bf.gtos.emplace_back(p[0].toDouble(), p[1].toDouble(),
                                  p[2].toInt(), p[3].toInt(), p[4].toInt());
+        }
+        if(bobj.contains("primitive_centers")) {
+            if(size_t(centers.size()) != bf.gtos.size()) {
+                throw parse_error("number of primitive centers does not match the basis function");
+            }
+            for(qsizetype i = 0; i < centers.size(); ++i) {
+                bf.gtos[i].center = to_vec3(centers[i]);
+            }
         }
         res->basis->add(bf);
     }
@@ -177,6 +187,19 @@ std::shared_ptr<JobResult> JobResult::parse(const QByteArray& data) {
     res->method = scf["method"].toString();
     res->functional = scf["functional"].toString(res->job["functional"].toString());
     res->converged = scf["converged"].toBool(true);
+    if(scf["stable"].isBool()) {
+        res->stable = scf["stable"].toBool();
+    }
+    if(scf["stability_eigenvalue"].isDouble()) {
+        res->stability_eigenvalue = scf["stability_eigenvalue"].toDouble();
+    }
+    res->stability_restarts = scf["stability_restarts"].toInt();
+    if(scf["s2"].isDouble()) {
+        res->s2 = scf["s2"].toDouble();
+    }
+    if(scf["s2_exact"].isDouble()) {
+        res->s2_exact = scf["s2_exact"].toDouble();
+    }
     res->nelec = scf["nelec"].toInt();
     res->multiplicity = scf["multiplicity"].toInt(1);
     res->nalpha = scf["nalpha"].toInt(res->nelec / 2);
@@ -211,13 +234,19 @@ std::shared_ptr<JobResult> JobResult::parse(const QByteArray& data) {
         if(set.coefficients.size() != set.energies.size()) {
             throw parse_error(QString("number of orbitals in '%1' is inconsistent").arg(set.label));
         }
+        // Earlier exports sized this array to the number of basis functions.
+        if(set.occupations.size() < set.size()) {
+            throw parse_error(QString("missing orbital occupations in '%1'").arg(set.label));
+        }
+        set.occupations.resize(set.size());
         res->orbital_sets.push_back(std::move(set));
     }
 
     // matrices (keep a didactic order)
     static const char* matrix_order[] = {
         "overlap", "kinetic", "nuclear", "hcore", "transform", "hartree", "xc", "fock", "fock_alpha",
-        "fock_beta", "density", "density_alpha", "density_beta"
+        "fock_beta", "density", "density_alpha", "density_beta",
+        "position_x", "position_y", "position_z", "hessian", "salc_transform"
     };
     const QJsonObject mats = root["matrices"].toObject();
     for(const char* key : matrix_order) {
@@ -251,9 +280,39 @@ std::shared_ptr<JobResult> JobResult::parse(const QByteArray& data) {
     const QJsonObject pop = root["populations"].toObject();
     res->mulliken = to_vector(pop["mulliken"]);
     res->lowdin = to_vector(pop["lowdin"]);
+    res->mulliken_spin = to_vector(pop["mulliken_spin"]);
+    res->lowdin_spin = to_vector(pop["lowdin_spin"]);
+    if(root.contains("gradient")) {
+        res->gradient = to_vec3_list(root["gradient"]);
+        if(res->gradient.size() != res->positions.size()) {
+            throw parse_error("energy gradient has the wrong number of atoms");
+        }
+    }
+    if(root["dipole"].isObject()) {
+        const QJsonObject dipole = root["dipole"].toObject();
+        res->dipole = DipoleMoment{to_vec3(dipole["debye"]), to_vec3(dipole["origin"])};
+    }
+    if(root["vibrations"].isObject()) {
+        const QJsonObject vib = root["vibrations"].toObject();
+        res->vibrations.emplace();
+        auto& analysis = *res->vibrations;
+        analysis.frequencies = to_vector(vib["frequencies"]);
+        analysis.masses = to_vector(vib["masses"]);
+        for(const auto& mode : vib["normal_modes"].toArray()) {
+            analysis.modes.push_back(to_vec3_list(mode));
+            if(analysis.modes.back().size() != res->positions.size()) {
+                throw parse_error("vibrational mode has the wrong number of atoms");
+            }
+        }
+        if(analysis.modes.size() != analysis.frequencies.size() ||
+           analysis.masses.size() != res->positions.size()) {
+            throw parse_error("vibrational analysis has inconsistent frequencies, modes or masses");
+        }
+    }
 
     // timing
     const QJsonObject timing = root["timing"].toObject();
+    res->eri_profile = root["eri_profile"].toObject();
     for(auto it = timing.begin(); it != timing.end(); ++it) {
         if(it.value().isDouble()) {
             res->timing.emplace_back(it.key(), it.value().toDouble());
@@ -261,12 +320,19 @@ std::shared_ptr<JobResult> JobResult::parse(const QByteArray& data) {
     }
 
     // localization
-    if(root.contains("localization")) {
+    const QJsonObject localizations = root["localizations"].toObject();
+    for(auto it = localizations.begin(); it != localizations.end(); ++it) {
+        for(const auto& entry : it.value().toArray()) {
+            const QJsonObject loc = entry.toObject();
+            res->localizations.push_back({it.key(), loc["spin"].toString(), loc["start"].toDouble(),
+                                          loc["final"].toDouble(), loc["iterations"].toInt(), loc["ncore"].toInt(),
+                                          loc["population"].toString()});
+        }
+    }
+    if(!localizations.contains("Foster-Boys") && root.contains("localization")) {
         const QJsonObject loc = root["localization"].toObject();
-        res->localization.present = true;
-        res->localization.r2start = loc["r2start"].toDouble();
-        res->localization.r2final = loc["r2final"].toDouble();
-        res->localization.iterations = loc["iterations"].toInt();
+        res->localizations.push_back({"Foster-Boys", "restricted", loc["r2start"].toDouble(),
+                                      loc["r2final"].toDouble(), loc["iterations"].toInt()});
     }
 
     // geometry optimization
@@ -281,6 +347,9 @@ std::shared_ptr<JobResult> JobResult::parse(const QByteArray& data) {
             if(res->optimization->frames.back().size() != res->positions.size()) {
                 throw parse_error("trajectory frame has the wrong number of atoms");
             }
+        }
+        if(res->optimization->frames.size() != res->optimization->energies.size()) {
+            throw parse_error("optimization requires one energy per trajectory frame");
         }
         for(const auto& f : opt["forces"].toArray()) {
             res->optimization->forces.push_back(to_vec3_list(f));
@@ -322,6 +391,21 @@ int JobResult::find_orbital_set(const QString& label) const {
         }
     }
     return -1;
+}
+
+int JobResult::find_localized_set(const QString& method) const {
+    return find_orbital_set(method + (is_unrestricted() ? " (α)" : ""));
+}
+
+Molecule JobResult::get_vibration_molecule(size_t mode, double amplitude) const {
+    if(!vibrations || mode >= vibrations->modes.size()) {
+        return get_molecule();
+    }
+    Molecule mol(molecule_name);
+    for(size_t i = 0; i < positions.size(); ++i) {
+        mol.add_atom(elements[i], (positions[i] + amplitude * vibrations->modes[mode][i]) * BOHR_TO_ANGSTROM);
+    }
+    return mol;
 }
 
 Molecule JobResult::get_molecule() const {

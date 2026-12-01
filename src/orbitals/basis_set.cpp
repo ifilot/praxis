@@ -70,7 +70,7 @@ GaussianPrimitive::GaussianPrimitive(double _c, double _alpha, int _l, int _m, i
 double BasisFunction::cutoff_radius(double threshold) const {
     double rmax = 0.0;
     for(const auto& g : this->gtos) {
-        const double pref = std::abs(g.c * g.norm);
+        const double pref = std::abs(this->normalization * g.c * g.norm);
         if(pref <= 0.0) {
             continue;
         }
@@ -93,7 +93,8 @@ double BasisFunction::cutoff_radius(double threshold) const {
                 hi = mid;
             }
         }
-        rmax = std::max(rmax, hi);
+        const double offset = g.center ? glm::length(*g.center - this->center) : 0.0;
+        rmax = std::max(rmax, hi + offset);
     }
     return rmax;
 }
@@ -106,14 +107,13 @@ void BasisSet::add(const BasisFunction& bf) {
 
 double BasisSet::evaluate_function(const BasisFunction& bf, const glm::dvec3& r) {
     const glm::dvec3 d = r - bf.center;
-    const double r2 = glm::dot(d, d);
-
     double sum = 0.0;
     for(const auto& g : bf.gtos) {
-        sum += g.c * g.norm * ipow(d.x, g.l) * ipow(d.y, g.m) * ipow(d.z, g.n) *
-               std::exp(-g.alpha * r2);
+        const glm::dvec3 p = g.center ? r - *g.center : d;
+        sum += g.c * g.norm * ipow(p.x, g.l) * ipow(p.y, g.m) * ipow(p.z, g.n) *
+               std::exp(-g.alpha * glm::dot(p, p));
     }
-    return sum;
+    return bf.normalization * sum;
 }
 
 double BasisSet::evaluate(const glm::dvec3& r, const std::vector<double>& coeff) const {

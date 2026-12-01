@@ -81,7 +81,7 @@ def _atom_index(p, nuclei):
     return -1
 
 
-def _basis_to_list(cgfs, nuclei, mol):
+def _basis_to_list(cgfs, nuclei, mol, salcs=None):
     """
     Export the contracted Gaussian functions. The GUI uses these to evaluate
     molecular orbitals on a grid. Each primitive is stored as
@@ -90,7 +90,7 @@ def _basis_to_list(cgfs, nuclei, mol):
     """
     symbols = [a[0] for a in mol.get_atoms()]
     result = []
-    for cgf in cgfs:
+    for i, cgf in enumerate(cgfs):
         gtos = [[float(g.c), float(g.alpha), int(g.l), int(g.m), int(g.n)]
                 for g in cgf.gtos]
         l, m, n = gtos[0][2:5] if gtos else (0, 0, 0)
@@ -98,12 +98,20 @@ def _basis_to_list(cgfs, nuclei, mol):
         suffix = "x" * l + "y" * m + "z" * n
         aidx = _atom_index(cgf.p, nuclei)
         el = symbols[aidx] if aidx >= 0 else "?"
-        result.append({
+        entry = {
             "center": [float(x) for x in cgf.p],   # bohr
             "atom": aidx,
             "label": "%s%i %s%s" % (el, aidx + 1, _SHELL_LABELS[lsum], suffix),
             "gtos": gtos,
-        })
+        }
+        contraction_norm = getattr(cgf.cgf, "_contraction_norm", None)
+        if contraction_norm is not None:
+            entry["normalization"] = float(contraction_norm())
+        if salcs is not None:
+            entry["label"] = salcs.labels[i] if salcs.labels is not None else f"SALC {i + 1}"
+            entry["atom"] = -1
+            entry["primitive_centers"] = [_mat(g.p) for g in cgf.gtos]
+        result.append(entry)
     return result
 
 
@@ -123,23 +131,28 @@ def _orbital_set(label, spin, energies, coefficients, occupations):
     }
 
 
-def _populations(nuclei, cgfs, P, S):
-    """
-    Mulliken and Löwdin atomic charges. Uses the same expressions as
-    pyqint.PopulationAnalysis but also works for UHF (total density).
-    """
-    PS = P @ S
+def _atomic_populations(hf):
+    S = hf["overlap"]
     s, U = np.linalg.eigh(S)
-    Shalf = U @ np.diag(np.sqrt(s)) @ U.T
-    PL = Shalf @ P @ Shalf
+    Shalf = (U * np.sqrt(np.maximum(s, 0))) @ U.T
+    nuclei = hf["nuclei"]
+    idx = np.array([_atom_index(c.p, nuclei) for c in hf["cgfs"]])
+    groups = [np.flatnonzero(idx == a) for a in range(len(nuclei))]
+    charges = np.array([z for _, z in nuclei])
 
-    idx = [_atom_index(c.p, nuclei) for c in cgfs]
-    mulliken, lowdin = [], []
-    for a, (_, charge) in enumerate(nuclei):
-        mu = [i for i, j in enumerate(idx) if j == a]
-        mulliken.append(float(charge - sum(PS[i, i] for i in mu)))
-        lowdin.append(float(charge - sum(PL[i, i] for i in mu)))
-    return {"mulliken": mulliken, "lowdin": lowdin}
+    def populations(P):
+        PS = P @ S
+        PL = Shalf @ P @ Shalf
+        return {key: np.array([diag[group].sum() for group in groups])
+                for key, diag in (("mulliken", PS.diagonal()), ("lowdin", PL.diagonal()))}
+
+    result = {key: (charges - values).tolist()
+              for key, values in populations(hf["density"]).items()}
+    if "density_alpha" in hf:
+        spin_density = hf["density_alpha"] - hf["density_beta"]
+        result.update({key + "_spin": values.tolist()
+                       for key, values in populations(spin_density).items()})
+    return result
 
 
 _ENERGY_KEYS = ["energy", "ekin", "enuc", "erep", "ex", "ecore", "ej",
@@ -183,7 +196,6 @@ def _dft_components(hf):
 def _hf_to_dict(hf, job=None):
     unrestricted = "orbe_alpha" in hf
     dft = _is_dft(hf)
-    N = len(hf["cgfs"])
 
     scf = {
         "method": "uhf" if unrestricted else ("rks" if dft else "rhf"),
@@ -192,6 +204,15 @@ def _hf_to_dict(hf, job=None):
         "components": (_dft_components(hf) if dft else
                        {k: _scalar(hf[k]) for k in _ENERGY_KEYS if k in hf}),
     }
+    if "converged" in hf:
+        scf["converged"] = bool(hf["converged"])
+    if "stable" in hf:
+        scf["stable"] = None if hf["stable"] is None else bool(hf["stable"])
+        scf["stability_eigenvalue"] = _scalar(hf["stability_eigenvalue"])
+        scf["stability_restarts"] = int(hf["stability_restarts"])
+    for key in ("s2", "s2_exact"):
+        if key in hf:
+            scf[key] = _scalar(hf[key])
 
     if dft:
         scf["functional"] = (job or {}).get("functional")
@@ -208,15 +229,15 @@ def _hf_to_dict(hf, job=None):
                     "multiplicity": int(hf["multiplicity"])})
         orbitals = [
             _orbital_set("Canonical (α)", "alpha", hf["orbe_alpha"],
-                         hf["orbc_alpha"], [1 if i < na else 0 for i in range(N)]),
+                         hf["orbc_alpha"], [1 if i < na else 0 for i in range(len(hf["orbe_alpha"]))]),
             _orbital_set("Canonical (β)", "beta", hf["orbe_beta"],
-                         hf["orbc_beta"], [1 if i < nb else 0 for i in range(N)]),
+                         hf["orbc_beta"], [1 if i < nb else 0 for i in range(len(hf["orbe_beta"]))]),
         ]
     else:
         nocc = int(hf["nelec"]) // 2
         orbitals = [
             _orbital_set("Canonical", "restricted", hf["orbe"], hf["orbc"],
-                         [2 if i < nocc else 0 for i in range(N)]),
+                         [2 if i < nocc else 0 for i in range(len(hf["orbe"]))]),
         ]
 
     matrices = {}
@@ -261,27 +282,51 @@ def _generator():
     return gen
 
 
-def _fosterboys_set(fosterboys, nelec, N):
-    nocc = int(nelec) // 2
-    return _orbital_set("Foster-Boys", "restricted", fosterboys["orbe"],
-                        fosterboys["orbc"],
-                        [2 if i < nocc else 0 for i in range(N)])
-
-
-def _localization_to_dict(fosterboys):
-    return {
-        "method": "foster-boys",
-        "r2start": _scalar(fosterboys["r2start"]),
-        "r2final": _scalar(fosterboys["r2final"]),
-        "iterations": int(fosterboys["nriter"]),
-    }
+def _store_localization(data, localized, method, settings=None):
+    scf = data["scf"]
+    prefix = "pm" if method == "Pipek-Mezey" else "r2"
+    channels = [("restricted", "", "", scf["nelec"] // 2, 2)]
+    if scf["method"] == "uhf":
+        channels = [("alpha", "_alpha", " (α)", scf["nalpha"], 1),
+                    ("beta", "_beta", " (β)", scf["nbeta"], 1)]
+    metadata = []
+    orbitals = data["orbitals"]
+    for spin, suffix, spin_label, nocc, occupation in channels:
+        label = method + spin_label
+        energies = localized["orbe" + suffix]
+        orbitals[:] = [o for o in orbitals if o["label"] != label]
+        orbitals.append(_orbital_set(label, spin, energies, localized["orbc" + suffix],
+                                     [occupation if i < nocc else 0 for i in range(len(energies))]))
+        info = {
+            "spin": spin,
+            "start": _scalar(localized[prefix + "start" + suffix]),
+            "final": _scalar(localized[prefix + "final" + suffix]),
+            "iterations": int(localized["nriter" + suffix]),
+        }
+        if "ncore" + suffix in localized:
+            info["ncore"] = int(localized["ncore" + suffix])
+        if method == "Pipek-Mezey" and settings is not None:
+            info["population"] = settings["population"]
+        metadata.append(info)
+    data.setdefault("localizations", {})[method] = metadata
+    data["job"]["localization"] = method
+    if settings is not None:
+        data["job"]["localization_settings"] = settings
+    # Keep the original restricted Foster-Boys metadata readable by earlier Praxis versions.
+    if method == "Foster-Boys" and scf["method"] != "uhf":
+        data["job"]["foster_boys"] = True
+        info = metadata[0]
+        data["localization"] = {"method": "foster-boys", "r2start": info["start"],
+                                "r2final": info["final"], "iterations": info["iterations"]}
 
 
 # ---------------------------------------------------------------------------
 # public API
 # ---------------------------------------------------------------------------
 def export_result(path, *, job, mol, hf, fosterboys=None, geomopt=None,
-                  walltime=None):
+                  walltime=None, localized=None, localization_method=None,
+                  localization_settings=None, vibrations=None, position_integrals=None,
+                  eri_profile=None, salcs=None):
     """
     Write all results of a calculation to a JSON file.
 
@@ -310,12 +355,11 @@ def export_result(path, *, job, mol, hf, fosterboys=None, geomopt=None,
         "generator": _generator(),
         "job": job,
         "molecule": _molecule_to_dict(mol, nuclei),
-        "basis": _basis_to_list(hf["cgfs"], nuclei, mol),
+        "basis": _basis_to_list(hf["cgfs"], nuclei, mol, salcs),
         "scf": scf,
         "orbitals": orbitals,
         "matrices": matrices,
-        "populations": _populations(nuclei, hf["cgfs"], hf["density"],
-                                     hf["overlap"]),
+        "populations": _atomic_populations(hf) if salcs is None else {},
         "timing": _timing(hf["time_stats"]),
     }
 
@@ -323,8 +367,26 @@ def export_result(path, *, job, mol, hf, fosterboys=None, geomopt=None,
         result["timing"]["walltime"] = float(walltime)
 
     if fosterboys is not None:
-        orbitals.append(_fosterboys_set(fosterboys, hf["nelec"], len(hf["cgfs"])))
-        result["localization"] = _localization_to_dict(fosterboys)
+        _store_localization(result, fosterboys, "Foster-Boys")
+    if localized is not None:
+        _store_localization(result, localized, localization_method, localization_settings)
+    if hf.get("forces") is not None:
+        result["gradient"] = _mat(hf["forces"])
+    if "dipole" in hf:
+        result["dipole"] = {"debye": _mat(hf["dipole"]), "origin": job["dipole_origin"]}
+    if position_integrals is not None:
+        for axis, matrix in zip("xyz", position_integrals):
+            matrices["position_" + axis] = {"label": f"Position {axis} (bohr)", "data": _mat(matrix)}
+    if vibrations is not None:
+        result["vibrations"] = {key: _mat(vibrations[key])
+                                for key in ("frequencies", "normal_modes", "masses")}
+        matrices["hessian"] = {"label": "Cartesian Hessian (Ht/bohr²)",
+                               "data": _mat(vibrations["hessian"])}
+    if eri_profile is not None:
+        result["eri_profile"] = eri_profile
+    if salcs is not None:
+        matrices["salc_transform"] = {"label": "Normalized SALC transformation",
+                                      "data": _mat(salcs.transform)}
 
     if geomopt is not None:
         opt = geomopt["opt"]
@@ -344,14 +406,7 @@ def export_result(path, *, job, mol, hf, fosterboys=None, geomopt=None,
 
 def load_result(path):
     """
-    Rebuild the result dictionary of a restricted Hartree-Fock or (closed-
-    shell) DFT calculation from a result file written by export_result().
-
-    The SCF equations are *not* solved again: the basis functions
-    are rebuilt from the molecule and the basis set, while the canonical
-    orbitals and the Fock (or Kohn-Sham), overlap and density matrices are read from the
-    file. The dictionary can be passed to e.g. pyqint.FosterBoys or
-    pyqint.PopulationAnalysis.
+    Rebuild the SCF dictionary from the stored basis, matrices and canonical orbitals.
 
     Parameters
     ----------
@@ -367,68 +422,63 @@ def load_result(path):
     with open(path, encoding="utf-8") as f:
         data = json.load(f)
 
-    if data["scf"]["method"] not in ("rhf", "rks"):
-        raise ValueError("only results of restricted (closed-shell) "
-                         "calculations can be post-processed")
-
     mol = pyqint.Molecule(data["molecule"]["name"])
     for atom in data["molecule"]["atoms"]:
         mol.add_atom(atom["element"], *atom["position"], unit="bohr")
     mol.set_charge(data["molecule"]["charge"])
 
-    cgfs, nuclei = mol.build_basis(data["job"]["basis"])
-    if len(cgfs) != len(data["basis"]):
-        raise ValueError("the basis set does not match the result file")
-    for cgf, stored in zip(cgfs, data["basis"]):
-        if np.linalg.norm(np.asarray(cgf.p) - np.asarray(stored["center"])) > 1e-6:
-            raise ValueError("the basis set does not match the result file")
+    nuclei = [(np.asarray(atom["position"]), atom["atomic_number"])
+              for atom in data["molecule"]["atoms"]]
+    cgfs = []
+    for stored in data["basis"]:
+        cgf = pyqint.CGF(stored["center"])
+        centers = stored.get("primitive_centers")
+        for i, (c, alpha, l, m, n) in enumerate(stored["gtos"]):
+            if centers is None:
+                cgf.add_gto(c, alpha, l, m, n)
+            else:
+                cgf.add_gto_with_position(c, centers[i], alpha, l, m, n)
+        cgfs.append(cgf)
 
-    canonical = next(o for o in data["orbitals"] if o["label"] == "Canonical")
     matrices = data["matrices"]
 
     def matrix(key):
         return np.asarray(matrices[key]["data"], dtype=np.float64)
 
-    return {
+    result = {
         "mol": mol,
         "nuclei": nuclei,
         "cgfs": cgfs,
         "nelec": int(data["scf"]["nelec"]),
         "energy": data["scf"]["components"].get("energy"),
-        "orbe": np.asarray(canonical["energies"], dtype=np.float64),
-        "orbc": np.asarray(canonical["coefficients"], dtype=np.float64).T,
-        "fock": matrix("fock"),
         "overlap": matrix("overlap"),
         "density": matrix("density"),
     }
+    channels = [("", "Canonical")]
+    if data["scf"]["method"] == "uhf":
+        channels = [("_alpha", "Canonical (α)"), ("_beta", "Canonical (β)")]
+        for key in ("nalpha", "nbeta", "multiplicity"):
+            result[key] = int(data["scf"][key])
+    for suffix, label in channels:
+        canonical = next(o for o in data["orbitals"] if o["label"] == label)
+        result["orbe" + suffix] = np.asarray(canonical["energies"], dtype=np.float64)
+        result["orbc" + suffix] = np.asarray(canonical["coefficients"], dtype=np.float64).T
+        result["fock" + suffix] = matrix("fock" + suffix)
+        if suffix:
+            result["density" + suffix] = matrix("density" + suffix)
+    return result
 
 
-def add_localization(path, fosterboys, walltime=None):
-    """
-    Add (or replace) Foster-Boys localized orbitals in a result file.
-
-    Parameters
-    ----------
-    path : str
-        Result file (result.json).
-    fosterboys : dict
-        Result dictionary of FosterBoys.run().
-    walltime : float, optional
-        Time needed for the localization (s).
-    """
+def add_localization(path, localized, walltime=None, method="Foster-Boys", settings=None):
+    """Add or replace one localization method in a result file."""
     progress("export")
 
     with open(path, encoding="utf-8") as f:
         data = json.load(f)
 
-    orbitals = [o for o in data["orbitals"] if o["label"] != "Foster-Boys"]
-    orbitals.append(_fosterboys_set(fosterboys, data["scf"]["nelec"],
-                                    len(data["basis"])))
-    data["orbitals"] = orbitals
-    data["localization"] = _localization_to_dict(fosterboys)
-    data["job"]["foster_boys"] = True
+    _store_localization(data, localized, method, settings)
     if walltime is not None:
-        data.setdefault("timing", {})["localization"] = float(walltime)
+        data.setdefault("timing", {})[method + " localization"] = float(walltime)
 
     _write_json(path, data)
 

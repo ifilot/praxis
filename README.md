@@ -1,5 +1,10 @@
 # Praxis
 
+[![C++17](https://img.shields.io/badge/C%2B%2B-17-00599C?logo=cplusplus&logoColor=white)](#compilation)
+[![License: GPLv3](https://img.shields.io/badge/License-GPLv3-blue)](LICENSE)
+[![Compilation status](https://github.com/ifilot/praxis/actions/workflows/ci.yml/badge.svg)](https://github.com/ifilot/praxis/actions/workflows/ci.yml)
+[![Colophon AI disclosure, rubric v1. Design 3, Implementation 3, Tests & checks 4, Comments & docs 4. Human review Full.](<https://ifilot.github.io/ai-disclosure/badges/v1/full/D3-I3-T4-C4.svg>)](<https://ifilot.github.io/ai-disclosure/v1/?scores=D3-I3-T4-C4&review=full>)
+
 Graphical user interface for two educational electronic-structure programs:
 [PyQInt](https://ifilot.github.io/pyqint/) (Hartree-Fock) and
 [PyDFT](https://ifilot.github.io/pydft/) (Kohn-Sham density functional
@@ -7,6 +12,18 @@ theory). Praxis lets students set up and run calculations without writing
 any Python, and visualizes molecules and molecular orbitals in 3D.
 
 Praxis was called PyQInt-GUI up to version 0.2.
+
+## Download Praxis 1.0.0
+
+| Platform | Download |
+| --- | --- |
+| Windows x64 | [Windows installer (.exe)](https://github.com/ifilot/praxis/releases/download/v1.0.0/Praxis-Windows-Setup.exe) |
+| macOS on Apple Silicon | [macOS disk image (.dmg)](https://github.com/ifilot/praxis/releases/download/v1.0.0/Praxis-macOS-arm64.dmg) |
+| Linux | [Source archive (.tar.gz)](https://github.com/ifilot/praxis/archive/refs/tags/v1.0.0.tar.gz) · [Build instructions](#compilation) |
+
+The Windows and macOS packages set up Python on first launch and require
+internet access for that step. See the [1.0.0 release notes](https://github.com/ifilot/praxis/releases/tag/v1.0.0)
+for the full list of downloads and changes.
 
 ![Main window: the HOMO of benzene](docs/img/main.png)
 
@@ -22,16 +39,15 @@ Praxis was called PyQInt-GUI up to version 0.2.
 * Kohn-Sham DFT single points with PyDFT, using the SVWN5 (LDA) or PBE (GGA)
   functional (see [PyQInt and PyDFT](#pyqint-and-pydft) for the limitations)
 * Geometry optimization (Hartree-Fock) with an interactive trajectory viewer
-* Foster-Boys localization of the occupied orbitals, either as part of the
-  calculation or afterwards for an existing result (without repeating the
-  Hartree-Fock calculation)
+* Foster-Boys and Pipek-Mezey localization of occupied orbitals, during a
+  calculation or from a saved result. Both methods localize the α and β orbitals of unrestricted results separately.
 * Molecular-orbital isosurfaces (isovalue chosen automatically to enclose a
   given fraction of the density, or set manually)
 * Orbital gallery: all (or a range of) orbitals in a grid that rotates as one,
   preset orientations (including face-on and edge-on views of planar
   molecules) and export of every orbital as a separate PNG image
 * Orbital bonding analysis for any pair of atoms: orbital-resolved Hamilton
-  (MOHP), overlap (MOOP) and bond-index (MOBI) populations, with the atoms
+  (MOHP), overlap (MOOP), Mayer and Wiberg (MOBI) populations, with the atoms
   highlighted in 3D
 * MO energy-level diagram, Mulliken and Löwdin charges, and all intermediate
   matrices (S, T, V, H, X, F, P and, for DFT, J and Vxc) with basis-function
@@ -56,10 +72,45 @@ is not available:
 | Elements | all in the basis set | H to Ar (integration grids) |
 | Functionals | – | SVWN5 (LDA), PBE (GGA) |
 | SCF settings | max. iterations, tolerance, DIIS, orthogonalization | tolerance and angular grid; always DIIS, canonical orthogonalization, at most 100 iterations |
-| Foster-Boys localization, bonding analysis | yes (restricted) | yes |
+| Foster-Boys localization | RHF and UHF | yes |
+| Pipek-Mezey localization | RHF and UHF | yes |
+| Vibrational analysis | RHF and UHF | – |
 
 PyDFT does not report whether the SCF converged; the GUI flags a DFT result as
 not converged when the last energy change exceeds the tolerance.
+
+### PyQInt 1.6 features
+
+Calculations require PyQInt 1.6.0 or later. The managed environment installs
+PyQInt 1.6.0. Select **Repair** in **Python → Manage environment** to upgrade an
+older managed installation. To use a development build, install it with
+`python -m pip install /path/to/pyqint` and select that interpreter under
+**Advanced**. Saved results from earlier versions can still be opened.
+
+* **Advanced settings** offers ERI engine selection, dense or packed storage,
+  optional profiling of a separate ERI build, initial SCF guesses, and the RHF
+  internal stability check. PyQInt checks available memory before large
+  integral allocations. Praxis shows the reported requirement when a check
+  stops a job.
+* **Advanced settings** also enables nuclear energy gradients, dipoles with
+  a configurable origin in bohr, and Cartesian position matrices. Gradients
+  are in hartree per bohr and are the negative of the physical forces.
+* Choose **Vibrational analysis** at the geometry of interest. Use an
+  optimized geometry for equilibrium frequencies. RHF frequency calculations
+  require a converged, stability-checked reference. The **Vibrations** tab
+  lists frequencies in cm⁻¹ and animates the selected mode. Negative values
+  denote imaginary modes. The Cartesian Hessian is exportable from
+  **Matrices**. Optional isotope masses are entered in atom order.
+* Choose **Pipek-Mezey** under **Localization** or **Analysis → Localize
+  orbitals…**. Both offer Mulliken or Löwdin populations and core freezing.
+* **Advanced settings → Symmetry-adapted basis** accepts a JSON file with a
+  `coefficients` matrix and optional `labels` array. Use one row per SALC
+  and one column per atomic basis function, in PyQInt basis order. For
+  example, H₂ with STO-3G accepts
+  `{"coefficients": [[1, 1], [1, -1]], "labels": ["sigma", "sigma*"]}`.
+  The result includes the normalized transformation and renders orbitals
+  with each primitive at its own center. Atom-resolved analysis and
+  Pipek-Mezey use the atom-centered basis.
 
 ## How it works
 
@@ -76,9 +127,8 @@ PyDFT versions in a private folder:
 
 Any Python installation already on the computer is left untouched. The
 environment can be updated, reset or replaced by your own interpreter via
-**Python → Manage environment**. An environment installed by an earlier
-version (PyQInt only) keeps working for Hartree-Fock; click **Use tested
-versions** to add PyDFT.
+**Python → Manage environment**. An environment with a supported PyQInt version can run Hartree-Fock
+without PyDFT. Click **Use tested versions** in the managed environment to add PyDFT.
 
 Every calculation runs in its own folder (**File → Show job folders**)
 containing:
@@ -91,7 +141,7 @@ containing:
 * `output.log`: the complete output of the calculation
 * `localize.py` and `localize.log`: only when the orbitals were localized
   afterwards (**Analysis → Localize orbitals**); the script rebuilds the
-  Hartree-Fock or DFT result from `result.json` and adds the Foster-Boys
+  Hartree-Fock or DFT result from `result.json` and adds the localized
   orbitals to it
 
 Molecular orbitals are evaluated on a grid by the GUI itself (in C++) from the
@@ -105,7 +155,7 @@ Excel workbook (`.xlsx`), CSV (`.csv`), or tab-separated plain text (`.txt`).
 Exports contain the numeric matrix without headers, using the full stored
 precision rather than the rounded values displayed in the table.
 The selector also includes coefficient matrices for each orbital set (canonical,
-Foster–Boys, and separate α/β sets when present), with basis functions as rows
+Foster–Boys, Pipek–Mezey, and separate α/β sets when present), with basis functions as rows
 and molecular orbitals as columns.
 
 ## Compilation
@@ -113,7 +163,7 @@ and molecular orbitals as columns.
 ### Ubuntu / Debian
 
 ```bash
-sudo apt install build-essential cmake ninja-build qt6-base-dev qt6-base-dev-tools libqt6opengl6-dev libglm-dev
+sudo apt install build-essential cmake ninja-build qt6-base-dev qt6-base-dev-tools libqt6opengl6-dev libglm-dev libeigen3-dev
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build
 QT_QPA_PLATFORM=offscreen ctest --test-dir build --output-on-failure
@@ -134,7 +184,7 @@ program, runs the tests, bundles Qt and uv, and creates
 ### macOS (Apple Silicon)
 
 ```bash
-brew install cmake ninja qt glm
+brew install cmake ninja qt glm eigen
 bash package-macos.sh
 ```
 
@@ -143,15 +193,15 @@ bash package-macos.sh
 The unit tests cover molecule parsing, job validation, script generation
 (Hartree-Fock and DFT), result parsing,
 orbital evaluation and the bonding analysis (both checked against PyQInt
-reference values), camera orientations and marching cubes. Three additional
-tests are opt-in:
+reference values), camera orientations and marching cubes. End-to-end tests
+are opt-in.
 
 ```bash
 # run generated job and localization scripts with an existing PyQInt installation
 # (script_end_to_end_dft is skipped when PyDFT is not installed)
-PRAXIS_TEST_PYTHON=/path/to/python ./build/test/praxis_test script_end_to_end localization_end_to_end script_end_to_end_dft
+PRAXIS_TEST_PYTHON=/path/to/python ./build/test/praxis_test script_end_to_end localization_end_to_end script_end_to_end_dft script_end_to_end_pyqint_16
 
-# install the managed environment with uv and run an HF and a DFT job (downloads ~300 MB)
+# install the managed environment with uv and run HF, DFT and the PyQInt 1.6 feature tests (downloads ~300 MB)
 PRAXIS_TEST_UV=/path/to/uv ./build/test/praxis_test environment_install_and_run
 ```
 

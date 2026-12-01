@@ -63,7 +63,7 @@ private:
     bool first_check_done = false;
 
     QString result_file;                    // result currently shown
-    bool localization_running = false;
+    QString localization_running;
 
     QAction* action_gallery = nullptr;
     QAction* action_localize = nullptr;

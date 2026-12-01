@@ -5,6 +5,30 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [1.0.0](https://github.com/ifilot/praxis/releases/tag/v1.0.0) - 2026-12-01
+
+The managed environment installs PyQInt 1.6.0 and PyDFT 1.0.0 on Python 3.12. Existing result files remain readable.
+
+### Added
+
+- Added PyQInt 1.6 controls for ERI engines and storage, ERI profiling, SCF guesses, RHF stability, nuclear energy gradients, and dipoles with Cartesian position integrals.
+- Added harmonic frequencies, isotope masses, exportable Cartesian Hessians, and animated normal modes for RHF and UHF.
+- Added symmetry-adapted basis import with normalized transformations and multicenter orbital rendering.
+- Added Pipek-Mezey localization with Mulliken or Löwdin populations and optional core freezing. Foster-Boys and Pipek-Mezey support separate UHF spin channels.
+- Added spin populations and ⟨S²⟩ to unrestricted results when available.
+
+### Fixed
+
+- Require a stable, converged RHF reference for vibrational analyses and match the reference SCF thresholds to the frequency calculation.
+- Corrected MOBI to resolve the Mayer bond index by default and added the Löwdin-basis Wiberg index. Both can be evaluated from existing results.
+- Reserve each new calculation directory atomically so concurrent Praxis sessions keep their jobs separate.
+- Validate that each geometry optimization frame has an energy before opening it for playback.
+
+### Changed
+
+- Require PyQInt 1.6.0 or later and run the advanced feature tests against the managed installation in Linux CI.
+- Publish the Windows and macOS installers together after all three platform checks pass.
+
 ## [0.4.0] - 2026-10-12
 
 ### Added

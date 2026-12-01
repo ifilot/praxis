@@ -3,14 +3,19 @@ cmake_minimum_required(VERSION 3.22)
 # IMPORTANT: must be set before project()
 set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
 
-project(praxis VERSION 0.4.0 LANGUAGES CXX)
+project(praxis VERSION 1.0.0 LANGUAGES CXX)
 
 # =========================
 # Version information
 # =========================
 # The PyQInt and PyDFT versions that are installed into the managed Python
 # environment. Every release of the GUI is tested against exactly these versions.
-set(PYQINT_PINNED_VERSION "1.4.3" CACHE STRING "PyQInt version installed into the managed environment")
+set(PYQINT_MIN_VERSION "1.6.0")
+if(DEFINED PYQINT_PINNED_VERSION AND PYQINT_PINNED_VERSION VERSION_LESS PYQINT_MIN_VERSION)
+    message(STATUS "Updating obsolete managed PyQInt pin to ${PYQINT_MIN_VERSION}")
+    unset(PYQINT_PINNED_VERSION CACHE)
+endif()
+set(PYQINT_PINNED_VERSION "${PYQINT_MIN_VERSION}" CACHE STRING "PyQInt version installed into the managed environment")
 set(PYDFT_PINNED_VERSION "1.0.0" CACHE STRING "PyDFT version installed into the managed environment")
 set(PYTHON_MANAGED_VERSION "3.12" CACHE STRING "Python version installed into the managed environment")
 
@@ -54,6 +59,7 @@ find_package(Qt6 6.2 REQUIRED COMPONENTS
     Concurrent
 )
 find_package(glm REQUIRED)
+find_package(Eigen3 REQUIRED NO_MODULE)
 
 # =========================
 # Core library (all project code except main)
@@ -78,6 +84,8 @@ target_link_libraries(praxis_core
         Qt6::OpenGL
         Qt6::OpenGLWidgets
         Qt6::Concurrent
+    PRIVATE
+        Eigen3::Eigen
 )
 
 # =========================

@@ -26,11 +26,16 @@
 #include <QApplication>
 #include <QCloseEvent>
 #include <QDesktopServices>
+#include <QCheckBox>
+#include <QComboBox>
+#include <QDialog>
+#include <QDialogButtonBox>
 #include <QDir>
 #include <QDockWidget>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFontDatabase>
+#include <QFormLayout>
 #include <QLabel>
 #include <QMenuBar>
 #include <QMessageBox>
@@ -40,9 +45,11 @@
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QSettings>
+#include <QSpinBox>
 #include <QStatusBar>
 #include <QTimer>
 #include <QUrl>
+#include <limits>
 
 #include "anaglyph_widget.h"
 #include "bond_analysis_dialog.h"
@@ -111,6 +118,8 @@ MainWindow::MainWindow(QWidget* parent) :
     connect(this->results_panel, &ResultsPanel::opacity_changed, this->viewer_controller, &ViewerController::set_opacity);
     connect(this->results_panel, &ResultsPanel::trajectory_frame_selected, this->viewer_controller,
             [this](int frame) { this->viewer_controller->show_trajectory_frame((size_t)frame); });
+    connect(this->results_panel, &ResultsPanel::vibration_frame_selected, this->viewer_controller,
+            &ViewerController::show_vibration_frame);
     connect(this->results_panel, &ResultsPanel::gallery_requested, this, &MainWindow::show_gallery);
     connect(this->results_panel, &ResultsPanel::localization_requested, this, &MainWindow::localize_orbitals);
     connect(this->results_panel, &ResultsPanel::bonding_analysis_requested, this, &MainWindow::show_bonding_analysis);
@@ -296,8 +305,8 @@ void MainWindow::build_menu() {
     this->action_gallery->setStatusTip("Show all molecular orbitals side by side and export them as images");
     connect(this->action_gallery, &QAction::triggered, this, &MainWindow::show_gallery);
 
-    this->action_localize = menu_analysis->addAction(bluecurve_icon("gnome-run"), "&Localize orbitals (Foster-Boys)");
-    this->action_localize->setStatusTip("Add Foster-Boys localized orbitals to the current result without repeating the calculation");
+    this->action_localize = menu_analysis->addAction(bluecurve_icon("gnome-run"), "&Localize orbitals...");
+    this->action_localize->setStatusTip("Localize the stored orbitals of the current result");
     connect(this->action_localize, &QAction::triggered, this, &MainWindow::localize_orbitals);
 
     menu_analysis->addSeparator();
@@ -389,14 +398,14 @@ void MainWindow::load_result(const QString& filename, const QString& job_dir, bo
 void MainWindow::update_analysis_actions() {
     const auto& result = this->results_panel->get_result();
     const bool available = this->environment->is_ready() && !this->runner->is_running();
-    const bool can_localize = result && !result->is_unrestricted() && result->find_orbital_set("Foster-Boys") < 0;
+    const bool can_localize = result && available;
 
     if(this->action_gallery != nullptr) {
         this->action_gallery->setEnabled((bool)result);
-        this->action_localize->setEnabled(can_localize && available);
-        this->action_bonding->setEnabled(result && result->positions.size() >= 2);
+        this->action_localize->setEnabled(can_localize);
+        this->action_bonding->setEnabled(result && result->positions.size() >= 2 && !result->has_salcs());
     }
-    this->results_panel->set_localization_available(available);
+    this->results_panel->set_localization_available(can_localize);
 }
 
 QWidget* MainWindow::show_tool_window(const QString& name) {
@@ -443,7 +452,7 @@ void MainWindow::show_gallery() {
 
 void MainWindow::show_bonding_analysis() {
     const auto& result = this->results_panel->get_result();
-    if(!result || result->positions.size() < 2) {
+    if(!result || result->positions.size() < 2 || result->has_salcs()) {
         return;
     }
     auto* dialog = new BondAnalysisDialog(result, this->results_panel->current_set(), this->viewer_controller, this);
@@ -453,18 +462,63 @@ void MainWindow::show_bonding_analysis() {
 
 void MainWindow::localize_orbitals() {
     const auto& result = this->results_panel->get_result();
-    if(!result || result->is_unrestricted() || this->result_file.isEmpty()) {
+    if(!result || this->result_file.isEmpty() || !this->action_localize->isEnabled()) {
         return;
     }
 
-    const QString err = this->runner->start_localization(this->result_file);
+    QDialog dialog(this);
+    dialog.setWindowTitle("Localize orbitals");
+    auto* form = new QFormLayout(&dialog);
+    auto* method = new QComboBox;
+    method->addItem("Foster-Boys", (int)LocalizationMethod::FosterBoys);
+    if(!result->has_salcs()) {
+        method->addItem("Pipek-Mezey", (int)LocalizationMethod::PipekMezey);
+    }
+    form->addRow("Method:", method);
+    auto* population = new QComboBox;
+    population->addItem("Mulliken", "mulliken");
+    population->addItem("Löwdin", "lowdin");
+    form->addRow("Populations:", population);
+    auto* frozen_core = new QCheckBox("Freeze core orbitals");
+    form->addRow(frozen_core);
+    auto* runners = new QSpinBox;
+    runners->setRange(1, 1000);
+    form->addRow("Runners:", runners);
+    auto* seed = new QSpinBox;
+    seed->setRange(0, std::numeric_limits<int>::max());
+    seed->setValue(42);
+    form->addRow("Random seed:", seed);
+    const auto refresh = [=]() {
+        const bool pm = method->currentData().toInt() == (int)LocalizationMethod::PipekMezey;
+        form->labelForField(population)->setVisible(pm);
+        population->setVisible(pm);
+        frozen_core->setVisible(pm);
+    };
+    connect(method, &QComboBox::currentIndexChanged, &dialog, refresh);
+    refresh();
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+    buttons->button(QDialogButtonBox::Ok)->setText("Localize");
+    form->addRow(buttons);
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    if(dialog.exec() != QDialog::Accepted) {
+        return;
+    }
+
+    LocalizationSettings settings;
+    settings.method = (LocalizationMethod)method->currentData().toInt();
+    settings.population = population->currentData().toString();
+    settings.frozen_core = frozen_core->isChecked();
+    settings.runners = runners->value();
+    settings.seed = seed->value();
+    const QString err = this->runner->start_localization(this->result_file, settings);
     if(!err.isEmpty()) {
         QMessageBox::warning(this, "Cannot localize orbitals", err);
         return;
     }
-    this->localization_running = true;
-    this->append_log(QString("Constructing Foster-Boys orbitals from the stored canonical orbitals "
-                             "(the %1 calculation is not repeated).\n\n").arg(result->is_dft() ? "DFT" : "Hartree-Fock"));
+    this->localization_running = localization_label(settings.method);
+    this->append_log(QString("Constructing %1 orbitals from the stored canonical orbitals.\n\n")
+        .arg(this->localization_running));
 }
 
 void MainWindow::open_file(const QString& path) {
@@ -644,7 +698,9 @@ void MainWindow::on_job_stage(const QString& stage) {
         {"scf", "Solving the Hartree-Fock equations..."},
         {"dft", "Building the integration grid and solving the Kohn-Sham equations..."},
         {"optimization", "Optimizing the geometry..."},
-        {"localization", "Localizing orbitals (Foster-Boys)..."},
+        {"eri_profile", "Profiling the electron-repulsion integral build..."},
+        {"vibrations", "Computing harmonic frequencies and normal modes..."},
+        {"localization", "Localizing orbitals..."},
         {"export", "Collecting results..."},
         {"done", "Done."},
     };
@@ -656,8 +712,8 @@ void MainWindow::on_job_stage(const QString& stage) {
 }
 
 void MainWindow::on_job_finished(bool success, const QString& message, const QString& result_file) {
-    const bool localization = this->localization_running;
-    this->localization_running = false;
+    const QString localization = this->localization_running;
+    this->localization_running.clear();
 
     this->calculation_panel->set_running(false);
     this->calculation_panel->set_status(message);
@@ -666,13 +722,13 @@ void MainWindow::on_job_finished(bool success, const QString& message, const QSt
     this->statusBar()->showMessage(message, 8000);
     this->update_analysis_actions();
 
-    if(success && localization) {
+    if(success && !localization.isEmpty()) {
         // keep the camera; show the new orbitals
         this->load_result(result_file, this->runner->get_job_directory(), false);
         const auto& result = this->results_panel->get_result();
-        const int fb = result ? result->find_orbital_set("Foster-Boys") : -1;
-        if(fb >= 0) {
-            this->results_panel->select_orbital(fb, std::max(0, result->orbital_sets[fb].homo()));
+        const int set = result ? result->find_localized_set(localization) : -1;
+        if(set >= 0) {
+            this->results_panel->select_orbital(set, std::max(0, result->orbital_sets[set].homo()));
             this->results_panel->show_tab("orbitals");
         }
     } else if(success) {

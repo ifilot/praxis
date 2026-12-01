@@ -47,6 +47,7 @@
 #include <QTabWidget>
 #include <QTableWidget>
 #include <QTextBrowser>
+#include <QTimer>
 #include <QUrl>
 #include <QVBoxLayout>
 
@@ -96,6 +97,19 @@ ResultsPanel::ResultsPanel(QWidget* parent) :
     this->tabs->addTab(this->tab_matrices, "Matrices");
     this->tab_optimization = this->build_optimization_tab();
     this->tabs->addTab(this->tab_optimization, "Optimization");
+    this->tab_vibrations = this->build_vibrations_tab();
+    this->tabs->addTab(this->tab_vibrations, "Vibrations");
+    connect(this->tabs, &QTabWidget::currentChanged, this, [this](int index) {
+        const auto* page = this->tabs->widget(index);
+        if(page == this->tab_vibrations) {
+            emit vibration_frame_selected(-1, 0.0);
+            return;
+        }
+        this->check_animate->setChecked(false);
+        if(page == this->tab_orbitals) {
+            this->emit_orbital_selection();
+        }
+    });
 
     this->clear();
 }
@@ -121,6 +135,7 @@ QWidget* ResultsPanel::build_orbitals_tab() {
     this->button_gallery->setToolTip("Show all orbitals side by side in a separate window (Ctrl+G)");
     lset->addWidget(this->button_gallery);
     this->button_localize = new QPushButton(bluecurve_icon("gnome-run"), "Localize");
+    this->button_localize->setToolTip("Localize the stored occupied orbitals without repeating the SCF calculation.");
     lset->addWidget(this->button_localize);
     layout->addLayout(lset);
 
@@ -339,7 +354,45 @@ QWidget* ResultsPanel::build_optimization_tab() {
 // ---------------------------------------------------------------------------
 // filling the tabs
 // ---------------------------------------------------------------------------
+QWidget* ResultsPanel::build_vibrations_tab() {
+    auto* page = new QWidget;
+    auto* layout = new QVBoxLayout(page);
+    this->table_vibrations = new QTableWidget(0, 3);
+    this->table_vibrations->setHorizontalHeaderLabels({"Mode", "Frequency (cm⁻¹)", "Type"});
+    this->table_vibrations->verticalHeader()->hide();
+    this->table_vibrations->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
+    this->table_vibrations->horizontalHeader()->setStretchLastSection(true);
+    this->table_vibrations->setSelectionBehavior(QAbstractItemView::SelectRows);
+    this->table_vibrations->setSelectionMode(QAbstractItemView::SingleSelection);
+    this->table_vibrations->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    layout->addWidget(this->table_vibrations);
+    this->check_animate = new QCheckBox("Animate selected mode");
+    layout->addWidget(this->check_animate);
+    this->vibration_timer = new QTimer(this);
+    this->vibration_timer->setInterval(35);
+    connect(this->vibration_timer, &QTimer::timeout, this, [this]() {
+        const int row = this->table_vibrations->currentRow();
+        if(row >= 0) {
+            const double phase = this->vibration_frame * 2.0 * std::acos(-1.0) / 40.0;
+            emit vibration_frame_selected(row, 0.55 * std::sin(phase));
+            this->vibration_frame = (this->vibration_frame + 1) % 40;
+        }
+    });
+    connect(this->check_animate, &QCheckBox::toggled, this, [this](bool on) {
+        if(on) {
+            this->vibration_frame = 0;
+            this->vibration_timer->start();
+        } else {
+            this->vibration_timer->stop();
+            emit vibration_frame_selected(-1, 0.0);
+        }
+    });
+    return page;
+}
+
 void ResultsPanel::clear() {
+    this->check_animate->setChecked(false);
+    this->table_vibrations->setRowCount(0);
     this->result.reset();
     this->job_dir.clear();
 
@@ -383,13 +436,18 @@ void ResultsPanel::set_result(std::shared_ptr<JobResult> _result, const QString&
         this->tabs->setTabEnabled(i, true);
     }
     this->tabs->setTabEnabled(this->tabs->indexOf(this->tab_optimization), (bool)this->result->optimization);
+    this->tabs->setTabEnabled(this->tabs->indexOf(this->tab_vibrations), this->result->vibrations.has_value());
+    this->tabs->setTabEnabled(this->tabs->indexOf(this->tab_populations), !this->result->has_salcs());
     this->button_gallery->setEnabled(true);
-    this->button_bonding->setEnabled(this->result->positions.size() >= 2);
+    this->button_bonding->setEnabled(this->result->positions.size() >= 2 && !this->result->has_salcs());
 
     this->fill_summary();
     this->fill_diagram();
-    this->fill_populations();
+    if(!this->result->has_salcs()) {
+        this->fill_populations();
+    }
     this->fill_optimization();
+    this->fill_vibrations();
 
     {
         QSignalBlocker blocker(this->combo_matrix);
@@ -415,24 +473,14 @@ void ResultsPanel::set_localization_available(bool available) {
 }
 
 void ResultsPanel::update_localize_button() {
-    const bool restricted = this->result && !this->result->is_unrestricted();
-    const bool localized = this->result && this->result->find_orbital_set("Foster-Boys") >= 0;
-    this->button_localize->setVisible(!this->result || restricted);
-    this->button_localize->setEnabled(restricted && !localized && this->localization_available);
-    if(localized) {
-        this->button_localize->setToolTip("The Foster-Boys localized orbitals are available in the list of orbitals.");
-    } else if(!this->localization_available) {
-        this->button_localize->setToolTip("Localization requires the Python environment and no running calculation.");
-    } else {
-        this->button_localize->setToolTip("Construct Foster-Boys localized orbitals from the occupied orbitals.\n"
-                                          "The SCF calculation is not repeated.");
-    }
+    this->button_localize->setEnabled(this->result && this->localization_available);
 }
 
 void ResultsPanel::fill_summary() {
     const JobResult& r = *this->result;
     const QString method = r.method_label();
-    const QString type = r.optimization ? "geometry optimization" : "single point";
+    const QString type = r.optimization ? "geometry optimization" :
+                         r.vibrations ? "vibrational analysis" : "single point";
     const QString basis = r.job.contains("basis") ? JobSpec::basis_set_label(r.job["basis"].toString()) : QString("unknown");
 
     QString html;
@@ -472,11 +520,44 @@ void ResultsPanel::fill_summary() {
         html += "<p style='color:#c62828'><b>The SCF did not converge</b> within the maximum number of "
                 "iterations; the energy and orbitals are not reliable.</p>";
     }
+    if(r.stable.has_value()) {
+        html += QString("<p>RHF internal stability: <b>%1</b>. Stability restarts: %2.")
+            .arg(*r.stable ? "stable" : "unstable").arg(r.stability_restarts);
+        if(r.stability_eigenvalue) {
+            html += QString(" Lowest eigenvalue: %1 Ht.").arg(QString::number(*r.stability_eigenvalue, 'g', 6));
+        }
+        html += "</p>";
+    }
+    if(r.s2 && r.s2_exact) {
+        html += QString("<p>⟨S²⟩ = %1 (exact spin value %2).</p>").arg(fmt(*r.s2, 5), fmt(*r.s2_exact, 5));
+    }
+    if(r.dipole) {
+        const auto& d = *r.dipole;
+        html += QString("<h3>Dipole moment</h3><p>(%1, %2, %3) D &middot; magnitude %4 D<br>"
+                        "Origin (%5, %6, %7) bohr</p>")
+            .arg(fmt(d.debye.x), fmt(d.debye.y), fmt(d.debye.z), fmt(glm::length(d.debye)),
+                 fmt(d.origin.x), fmt(d.origin.y), fmt(d.origin.z));
+    }
+    if(!r.gradient.empty()) {
+        html += "<h3>Nuclear energy gradient (Ht/bohr)</h3><table cellspacing='0' cellpadding='3'>"
+                "<tr><th>Atom</th><th>x</th><th>y</th><th>z</th></tr>";
+        for(size_t i = 0; i < r.gradient.size(); ++i) {
+            const auto& g = r.gradient[i];
+            html += QString("<tr><td>%1 %2</td><td>%3</td><td>%4</td><td>%5</td></tr>")
+                .arg(r.elements[i].toHtmlEscaped()).arg(i + 1)
+                .arg(fmt(g.x), fmt(g.y), fmt(g.z));
+        }
+        html += "</table>";
+    }
+    if(r.vibrations) {
+        html += QString("<p>%1 harmonic modes. See the Vibrations tab for frequencies and playback.</p>")
+            .arg(r.vibrations->frequencies.size());
+    }
 
     // frontier orbitals
     QString frontier;
     for(const auto& set : r.orbital_sets) {
-        if(set.label.startsWith("Foster")) {
+        if(!set.label.startsWith("Canonical")) {
             continue;
         }
         const int homo = set.homo();
@@ -494,19 +575,43 @@ void ResultsPanel::fill_summary() {
                 frontier + "</table>";
     }
 
-    if(r.localization.present) {
-        html += QString("<h3>Foster-Boys localization</h3><p>Converged in %1 iterations; "
-                        "sum of squared orbital centroids increased from %2 to %3.</p>")
-            .arg(r.localization.iterations).arg(fmt(r.localization.r2start, 4), fmt(r.localization.r2final, 4));
+    for(const auto& loc : r.localizations) {
+        const QString spin = loc.spin == "alpha" ? " (α)" : loc.spin == "beta" ? " (β)" : "";
+        const QString objective = loc.population == "mulliken" ? "Sum of squared Mulliken populations" :
+                                  loc.population == "lowdin" ? "Sum of squared Löwdin populations" :
+                                  loc.method == "Pipek-Mezey" ? "Sum of squared atomic populations" :
+                                                               "Sum of squared orbital centroids";
+        html += QString("<h3>%1 localization%2</h3><p>%3: %4 → %5 in %6 iterations.")
+            .arg(loc.method.toHtmlEscaped(), spin, objective, fmt(loc.start, 4), fmt(loc.final, 4))
+            .arg(loc.iterations);
+        if(loc.ncore > 0) {
+            html += QString(" Frozen core orbitals: %1.").arg(loc.ncore);
+        }
+        html += "</p>";
     }
 
-    if(r.optimization) {
+    if(r.optimization && !r.optimization->energies.empty()) {
         const auto& opt = *r.optimization;
         html += QString("<h3>Geometry optimization</h3><p>%1 energy evaluations; "
                         "energy lowered by %2 kJ/mol.<br>Optimizer: %3</p>")
             .arg(opt.energies.size())
             .arg(fmt((opt.energies.front() - opt.energies.back()) * HARTREE_TO_KJMOL, 2))
             .arg(opt.message.toHtmlEscaped());
+    }
+
+    if(!r.eri_profile.isEmpty()) {
+        html += QString("<h3>ERI build profile</h3><p>%1 engine &middot; %2 storage</p>"
+                        "<table cellspacing='0' cellpadding='3'>")
+            .arg(r.job["eri_engine"].toString().toHtmlEscaped(), r.job["eri_storage"].toString().toHtmlEscaped());
+        for(auto it = r.eri_profile.begin(); it != r.eri_profile.end(); ++it) {
+            QString label = it.key();
+            label.replace('_', ' ');
+            const bool count = label.endsWith("quartets") || label.endsWith("batches");
+            html += QString("<tr><td>%1</td><td align='right'>%2</td></tr>")
+                .arg(label.toHtmlEscaped(), count ? fmt(it.value().toDouble(), 0) :
+                                                   fmt(it.value().toDouble(), 6) + " s");
+        }
+        html += "</table>";
     }
 
     if(!r.timing.empty()) {
@@ -591,7 +696,7 @@ void ResultsPanel::select_orbital(int set_index, int orbital_index) {
 }
 
 void ResultsPanel::show_tab(const QString& name) {
-    const QStringList names = {"summary", "orbitals", "diagram", "charges", "matrices", "optimization"};
+    const QStringList names = {"summary", "orbitals", "diagram", "charges", "matrices", "optimization", "vibrations"};
     const int idx = names.indexOf(name.toLower());
     if(idx >= 0 && this->tabs->isTabEnabled(idx)) {
         this->tabs->setCurrentIndex(idx);
@@ -659,6 +764,10 @@ void ResultsPanel::fill_diagram() {
 
 void ResultsPanel::fill_populations() {
     const JobResult& r = *this->result;
+    const bool spin = !r.mulliken_spin.empty() && !r.lowdin_spin.empty();
+    this->table_populations->setColumnCount(spin ? 6 : 4);
+    this->table_populations->setHorizontalHeaderLabels(
+        {"#", "Atom", "Mulliken", "Löwdin", "Mulliken spin", "Löwdin spin"});
     this->table_populations->setRowCount((int)r.elements.size());
     double sum_m = 0.0, sum_l = 0.0;
     for(int i = 0; i < (int)r.elements.size(); ++i) {
@@ -673,6 +782,10 @@ void ResultsPanel::fill_populations() {
         if(i < (int)r.lowdin.size()) {
             this->table_populations->setItem(i, 3, number_item(r.lowdin[i], 4));
             sum_l += r.lowdin[i];
+        }
+        if(spin && i < (int)r.mulliken_spin.size() && i < (int)r.lowdin_spin.size()) {
+            this->table_populations->setItem(i, 4, number_item(r.mulliken_spin[i], 4));
+            this->table_populations->setItem(i, 5, number_item(r.lowdin_spin[i], 4));
         }
     }
 
@@ -690,6 +803,27 @@ void ResultsPanel::fill_populations() {
     tl->setFont(bold);
     this->table_populations->setItem(row, 2, tm);
     this->table_populations->setItem(row, 3, tl);
+    if(spin) {
+        this->table_populations->setItem(row, 4, number_item(std::accumulate(r.mulliken_spin.begin(), r.mulliken_spin.end(), 0.0), 4));
+        this->table_populations->setItem(row, 5, number_item(std::accumulate(r.lowdin_spin.begin(), r.lowdin_spin.end(), 0.0), 4));
+    }
+}
+
+void ResultsPanel::fill_vibrations() {
+    if(!this->result->vibrations) {
+        return;
+    }
+    const auto& frequencies = this->result->vibrations->frequencies;
+    this->table_vibrations->setRowCount(int(frequencies.size()));
+    for(int i = 0; i < int(frequencies.size()); ++i) {
+        this->table_vibrations->setItem(i, 0, number_item(i + 1, 0));
+        this->table_vibrations->setItem(i, 1, number_item(frequencies[i], 2));
+        this->table_vibrations->setItem(i, 2, text_item(frequencies[i] < 0.0 ? "Imaginary" : "Real"));
+    }
+    this->check_animate->setEnabled(!frequencies.empty());
+    if(!frequencies.empty()) {
+        this->table_vibrations->selectRow(0);
+    }
 }
 
 void ResultsPanel::fill_matrix() {
@@ -713,7 +847,18 @@ void ResultsPanel::fill_matrix() {
     for(size_t i = 0; i < this->result->basis->size(); ++i) {
         labels << QString::fromStdString((*this->result->basis)[i].label);
     }
-    if((int)labels.size() == mat.rows) {
+    if(key == "hessian") {
+        QStringList coordinates;
+        for(size_t i = 0; i < this->result->elements.size(); ++i) {
+            for(const QString& axis : {QString("x"), QString("y"), QString("z")}) {
+                coordinates << QString("%1%2 %3").arg(this->result->elements[i]).arg(i + 1).arg(axis);
+            }
+        }
+        if(coordinates.size() == mat.rows && coordinates.size() == mat.cols) {
+            this->table_matrix->setVerticalHeaderLabels(coordinates);
+            this->table_matrix->setHorizontalHeaderLabels(coordinates);
+        }
+    } else if((int)labels.size() == mat.rows) {
         this->table_matrix->setVerticalHeaderLabels(labels);
     }
     if(coefficients) {
@@ -722,7 +867,7 @@ void ResultsPanel::fill_matrix() {
             orbitals << QString("MO %1").arg(col + 1);
         }
         this->table_matrix->setHorizontalHeaderLabels(orbitals);
-    } else if((int)labels.size() == mat.cols && key != "transform") {
+    } else if((int)labels.size() == mat.cols && key != "transform" && key != "salc_transform" && key != "hessian") {
         this->table_matrix->setHorizontalHeaderLabels(labels);
     }
 
@@ -753,6 +898,8 @@ void ResultsPanel::fill_matrix() {
         {"fock", this->result->is_dft() ? "F = H + J + Vxc: Kohn-Sham matrix at convergence."
                                         : "F = H + G(P): Fock matrix at convergence."},
         {"density", "P: density matrix; the diagonal of PS gives the Mulliken populations."},
+        {"salc_transform", "Rows are normalized SALCs. Columns are atomic basis functions in PyQInt order."},
+        {"hessian", "Second derivatives of energy with respect to the Cartesian nuclear coordinates."},
     };
     auto it = info.find(key);
     this->label_matrix_info->setText(coefficients

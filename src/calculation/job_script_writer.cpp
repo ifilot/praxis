@@ -25,9 +25,22 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QJsonDocument>
 #include <QTextStream>
 
 #include "config.h"
+
+namespace {
+
+bool is_pipek_mezey(const LocalizationSettings& settings) {
+    return settings.method == LocalizationMethod::PipekMezey;
+}
+
+QString localizer_class(const LocalizationSettings& settings) {
+    return is_pipek_mezey(settings) ? "PipekMezey" : "FosterBoys";
+}
+
+}
 
 QString JobScriptWriter::python_string(const QString& str) {
     QString result = "'";
@@ -93,6 +106,22 @@ void JobScriptWriter::write_molecule(QTextStream& out, const JobSpec& spec) {
     out << "mol.set_charge(" << spec.charge << ")\n\n";
 }
 
+void JobScriptWriter::write_localization(QTextStream& out, const LocalizationSettings& settings) {
+    out << "progress('localization')\n"
+        << "localized = " << localizer_class(settings) << "(res, seed=" << settings.seed;
+    if(is_pipek_mezey(settings)) {
+        out << ", population=" << python_string(settings.population)
+            << ", frozen_core=" << (settings.frozen_core ? "True" : "False");
+    }
+    out << ").run(nr_runners=" << settings.runners << ")\n\n";
+}
+
+QString JobScriptWriter::localization_options(const LocalizationSettings& settings) {
+    return QString("{'population': %1, 'frozen_core': %2, 'seed': %3, 'runners': %4}")
+        .arg(python_string(settings.population), settings.frozen_core ? "True" : "False")
+        .arg(settings.seed).arg(settings.runners);
+}
+
 QString JobScriptWriter::generate(const JobSpec& spec) {
     if(spec.is_dft()) {
         return generate_dft(spec);
@@ -100,6 +129,9 @@ QString JobScriptWriter::generate(const JobSpec& spec) {
 
     const bool restricted = spec.method == HFMethod::Restricted;
     const bool geomopt = spec.type == JobType::GeometryOptimization;
+    const bool vibrations = spec.type == JobType::VibrationalAnalysis;
+    const bool custom_basis = !spec.salcs.isEmpty();
+    const bool localize = spec.localization.method != LocalizationMethod::None;
     const QString basis = python_string(spec.basis);
 
     QString src;
@@ -116,8 +148,15 @@ QString JobScriptWriter::generate(const JobSpec& spec) {
     } else {
         imports << "HF";
     }
-    if(spec.foster_boys) {
-        imports << "FosterBoys";
+    if(localize) {
+        imports << localizer_class(spec.localization);
+    }
+    if(custom_basis) {
+        out << "import json\n";
+        imports << "build_salcs";
+    }
+    if(spec.profile_eri || spec.dipole) {
+        imports << "PyQInt";
     }
 
     out << "import time\n\n"
@@ -129,7 +168,8 @@ QString JobScriptWriter::generate(const JobSpec& spec) {
     // ------------------------------------------------------------------
     out << "JOB = {\n"
         << "    'program': 'pyqint',\n"
-        << "    'type': " << python_string(geomopt ? "geometry_optimization" : "single_point") << ",\n"
+        << "    'type': " << python_string(geomopt ? "geometry_optimization" :
+                                          vibrations ? "vibrational_analysis" : "single_point") << ",\n"
         << "    'method': " << python_string(restricted ? "rhf" : "uhf") << ",\n"
         << "    'basis': " << basis << ",\n"
         << "    'charge': " << spec.charge << ",\n"
@@ -141,13 +181,60 @@ QString JobScriptWriter::generate(const JobSpec& spec) {
     if(geomopt) {
         out << "    'gtol': " << python_float(spec.gtol) << ",\n";
     }
-    out << "    'foster_boys': " << (spec.foster_boys ? "True" : "False") << ",\n"
-        << "}\n\n";
+    if(!geomopt) {
+        out << "    'eri_engine': " << python_string(spec.eri_engine) << ",\n"
+            << "    'eri_storage': " << python_string(spec.eri_storage) << ",\n"
+            << "    'profile_eri': " << (spec.profile_eri ? "True" : "False") << ",\n"
+            << "    'gradient': " << (spec.gradient ? "True" : "False") << ",\n"
+            << "    'dipole': " << (spec.dipole ? "True" : "False") << ",\n";
+        // Defer to the installed backend when using its default options.
+        if(spec.guess != "sad") {
+            out << "    'guess': " << python_string(spec.guess) << ",\n";
+        }
+        if(restricted && (vibrations || !spec.stability)) {
+            out << "    'stability': " << (vibrations ? "True" : "False") << ",\n";
+        }
+        if(spec.dipole) {
+            out << "    'dipole_origin': [" << python_float(spec.dipole_origin.x) << ", "
+                << python_float(spec.dipole_origin.y) << ", " << python_float(spec.dipole_origin.z) << "],\n";
+        }
+    }
+    if(vibrations) {
+        out << "    'vibration_step': " << python_float(spec.vibration_step) << ",\n";
+        if(!spec.isotope_masses.empty()) {
+            QStringList masses;
+            for(double mass : spec.isotope_masses) {
+                masses << python_float(mass);
+            }
+            out << "    'isotope_masses': [" << masses.join(", ") << "],\n";
+        }
+    }
+    if(custom_basis) {
+        out << "    'salcs': json.loads("
+            << python_string(QString::fromUtf8(QJsonDocument(spec.salcs).toJson(QJsonDocument::Compact)))
+            << "),\n";
+    }
+    out << "}\n\n";
 
     write_molecule(out, spec);
 
     out << "start = time.time()\n\n";
 
+    const QString hf_basis = custom_basis ? "salcs.cgfs" : basis;
+    if(custom_basis) {
+        out << "# --- construct a normalized symmetry-adapted basis ---\n"
+            << "aos, _ = mol.build_basis(" << basis << ")\n"
+            << "salcs = build_salcs(aos, JOB['salcs']['coefficients'], labels=JOB['salcs'].get('labels'))\n\n";
+    }
+    if(spec.profile_eri) {
+        out << "# --- profile a separate ERI build and release the tensor before SCF ---\n"
+            << "progress('eri_profile')\n"
+            << "integrator = PyQInt(eri_engine=JOB['eri_engine'])\n"
+            << "tei, eri_profile = integrator.build_tei_openmp("
+            << (custom_basis ? "salcs.cgfs" : "mol.build_basis(" + basis + ")[0]")
+            << ", profile=True, packed=JOB['eri_storage'] == 'packed')\n"
+            << "del tei\n\n";
+    }
     // ------------------------------------------------------------------
     // calculation
     // ------------------------------------------------------------------
@@ -159,24 +246,62 @@ QString JobScriptWriter::generate(const JobSpec& spec) {
     } else {
         out << "# --- Hartree-Fock calculation ---\n"
             << "progress('scf')\n";
-        if(restricted) {
-            out << "res = HF(mol, " << basis << ").rhf(\n";
-        } else {
-            out << "res = HF(mol, " << basis << ").uhf(\n"
-                << "    multiplicity=JOB['multiplicity'],\n";
+        if(vibrations) {
+            out << "scf_tolerance = min(JOB['tolerance'], 1e-12)\n";
+        }
+        out << "hf = HF(mol, " << hf_basis;
+        if(spec.eri_engine != "hellsing" || spec.eri_storage != "dense") {
+            out << ", eri_engine=JOB['eri_engine'], eri_storage=JOB['eri_storage']";
+        }
+        out << ")\nres = hf." << (restricted ? "rhf" : "uhf") << "(\n";
+        if(!restricted) {
+            out << "    multiplicity=JOB['multiplicity'],\n";
         }
         out << "    itermax=JOB['itermax'],\n"
             << "    use_diis=JOB['use_diis'],\n"
-            << "    tolerance=JOB['tolerance'],\n"
+            << (vibrations ? "    tolerance=scf_tolerance, tolerance_grad=1e-8,\n" :
+                             "    tolerance=JOB['tolerance'],\n")
             << "    ortho=JOB['ortho'],\n"
-            << "    verbose=True,\n"
-            << ")\n\n";
+            << "    verbose=True,\n";
+        if(spec.guess != "sad") {
+            out << "    guess=JOB['guess'],\n";
+        }
+        if(restricted && (vibrations || !spec.stability)) {
+            out << "    stability=JOB['stability'],\n";
+        }
+        if(spec.gradient) {
+            out << "    calc_forces=True,\n";
+        }
+        if(spec.dipole) {
+            out << "    calc_dipole=True, dipole_origin=JOB['dipole_origin'],\n";
+        }
+        out << ")\n"
+            << "res.pop('tetensor', None)\n"
+            << "res.pop('packed_tei', None)\n\n";
+        if(spec.dipole) {
+            out << "position_integrals = PyQInt().build_dipole_openmp(res['cgfs'], origin=JOB['dipole_origin'])\n\n";
+        }
+        if(vibrations) {
+            out << "if not res['converged']" << (restricted ? " or not res['stable']" : "") << ":\n"
+                << "    raise RuntimeError('Vibrational analysis requires a converged"
+                << (restricted ? ", stable RHF" : " UHF") << " reference.')\n\n";
+            out << "# --- harmonic analysis at the supplied geometry ---\n"
+                << "progress('vibrations')\n"
+                << "vibrations = hf.vibrational_frequencies(\n";
+            if(!restricted) {
+                out << "    multiplicity=JOB['multiplicity'],\n";
+            }
+            out << "    step=JOB['vibration_step'], masses=JOB.get('isotope_masses'),\n"
+                << "    itermax=JOB['itermax'], use_diis=JOB['use_diis'], ortho=JOB['ortho'],\n"
+                << "    tolerance=scf_tolerance, tolerance_grad=1e-8,\n"
+                << "    orbc_init=" << (restricted ? "res['orbc']" :
+                                       "{'alpha': res['orbc_alpha'], 'beta': res['orbc_beta']}") << ",\n"
+                << ")\n\n";
+        }
     }
 
-    if(spec.foster_boys) {
-        out << "# --- Foster-Boys localization of the occupied orbitals ---\n"
-            << "progress('localization')\n"
-            << "fb = FosterBoys(res, seed=" << spec.fb_seed << ").run(nr_runners=" << spec.fb_runners << ")\n\n";
+    if(localize) {
+        write_localization(out, spec.localization);
     }
 
     // ------------------------------------------------------------------
@@ -188,11 +313,25 @@ QString JobScriptWriter::generate(const JobSpec& spec) {
         << "    job=JOB,\n"
         << "    mol=mol,\n"
         << "    hf=res,\n";
-    if(spec.foster_boys) {
-        out << "    fosterboys=fb,\n";
+    if(localize) {
+        out << "    localized=localized, localization_method="
+            << python_string(localization_label(spec.localization.method)) << ",\n"
+            << "    localization_settings=" << localization_options(spec.localization) << ",\n";
     }
     if(geomopt) {
         out << "    geomopt=opt,\n";
+    }
+    if(vibrations) {
+        out << "    vibrations=vibrations,\n";
+    }
+    if(spec.dipole) {
+        out << "    position_integrals=position_integrals,\n";
+    }
+    if(spec.profile_eri) {
+        out << "    eri_profile=eri_profile,\n";
+    }
+    if(custom_basis) {
+        out << "    salcs=salcs,\n";
     }
     out << "    walltime=time.time() - start,\n"
         << ")\n";
@@ -209,8 +348,9 @@ QString JobScriptWriter::generate_dft(const JobSpec& spec) {
     write_header(out, spec, "PyDFT");
 
     QStringList imports = {"Molecule"};
-    if(spec.foster_boys) {
-        imports << "FosterBoys";
+    const bool localize = spec.localization.method != LocalizationMethod::None;
+    if(localize) {
+        imports << localizer_class(spec.localization);
     }
 
     out << "import logging\n"
@@ -237,7 +377,7 @@ QString JobScriptWriter::generate_dft(const JobSpec& spec) {
     if(spec.angular_points > 0) {
         out << "    'angular_points': " << spec.angular_points << ",\n";
     }
-    out << "    'foster_boys': " << (spec.foster_boys ? "True" : "False") << ",\n"
+    out << "    'foster_boys': " << (spec.localization.method == LocalizationMethod::FosterBoys ? "True" : "False") << ",\n"
         << "}\n\n";
 
     write_molecule(out, spec);
@@ -261,10 +401,8 @@ QString JobScriptWriter::generate_dft(const JobSpec& spec) {
     out << ")\n"
         << "res = dft.scf(tol=JOB['tolerance'], verbose=True)\n\n";
 
-    if(spec.foster_boys) {
-        out << "# --- Foster-Boys localization of the occupied Kohn-Sham orbitals ---\n"
-            << "progress('localization')\n"
-            << "fb = FosterBoys(res, seed=" << spec.fb_seed << ").run(nr_runners=" << spec.fb_runners << ")\n\n";
+    if(localize) {
+        write_localization(out, spec.localization);
     }
 
     // ------------------------------------------------------------------
@@ -276,8 +414,10 @@ QString JobScriptWriter::generate_dft(const JobSpec& spec) {
         << "    job=JOB,\n"
         << "    mol=mol,\n"
         << "    hf=res,\n";
-    if(spec.foster_boys) {
-        out << "    fosterboys=fb,\n";
+    if(localize) {
+        out << "    localized=localized, localization_method="
+            << python_string(localization_label(spec.localization.method)) << ",\n"
+            << "    localization_settings=" << localization_options(spec.localization) << ",\n";
     }
     out << "    walltime=time.time() - start,\n"
         << ")\n";
@@ -323,7 +463,7 @@ QString JobScriptWriter::write_helper(const QString& directory) {
     return QString();
 }
 
-QString JobScriptWriter::generate_localization(const QString& result_filename, int seed, int runners) {
+QString JobScriptWriter::generate_localization(const QString& result_filename, const LocalizationSettings& settings) {
     const QString file = python_string(result_filename);
 
     QString src;
@@ -334,28 +474,26 @@ QString JobScriptWriter::generate_localization(const QString& result_filename, i
         << "# Localization script generated by " << PROGRAM_NAME << " " << PROGRAM_VERSION
         << " on " << QDateTime::currentDateTime().toString("yyyy-MM-dd HH:mm:ss") << "\n"
         << "#\n"
-        << "# Constructs Foster-Boys localized orbitals from the canonical orbitals in\n"
-        << "# " << result_filename << " and adds them to that file. The SCF calculation\n"
-        << "# (Hartree-Fock or DFT) is not repeated: load_result() rebuilds the result\n"
-        << "# dictionary of HF.rhf() or DFT.scf() from the file. Run it on its own with\n"
+        << "# Localizes the canonical orbitals stored in the result file.\n"
+        << "# Run it on its own with\n"
         << "#\n"
         << "#     python " << LOCALIZATION_SCRIPT_FILENAME << "\n"
         << "#\n\n"
         << "import time\n\n"
-        << "from pyqint import FosterBoys\n"
+        << "from pyqint import " << localizer_class(settings) << "\n"
         << "from praxis_export import load_result, add_localization, progress\n\n"
         << "start = time.time()\n\n"
         << "# --- SCF result, read from the result file ---\n"
-        << "res = load_result(" << file << ")\n\n"
-        << "# --- Foster-Boys localization of the occupied orbitals ---\n"
-        << "progress('localization')\n"
-        << "fb = FosterBoys(res, seed=" << seed << ").run(nr_runners=" << runners << ")\n\n"
-        << "# --- store the localized orbitals ---\n"
-        << "add_localization(" << file << ", fb, walltime=time.time() - start)\n";
+        << "res = load_result(" << file << ")\n\n";
+    write_localization(out, settings);
+    out << "# --- store the localized orbitals ---\n"
+        << "add_localization(" << file << ", localized, walltime=time.time() - start, method="
+        << python_string(localization_label(settings.method)) << ", settings="
+        << localization_options(settings) << ")\n";
     return src;
 }
 
-QString JobScriptWriter::write_localization_script(const QString& result_file, int seed, int runners) {
+QString JobScriptWriter::write_localization_script(const QString& result_file, const LocalizationSettings& settings) {
     const QFileInfo info(result_file);
     if(!info.exists()) {
         return QString("Cannot find the result file %1").arg(result_file);
@@ -366,7 +504,7 @@ QString JobScriptWriter::write_localization_script(const QString& result_file, i
     if(!script.open(QIODevice::WriteOnly | QIODevice::Text)) {
         return QString("Cannot write %1").arg(script.fileName());
     }
-    script.write(generate_localization(info.fileName(), seed, runners).toUtf8());
+    script.write(generate_localization(info.fileName(), settings).toUtf8());
     script.close();
 
     // the helper of older job folders may predate load_result()

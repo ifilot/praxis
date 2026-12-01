@@ -23,15 +23,24 @@
 
 #include <QCheckBox>
 #include <QComboBox>
+#include <QDoubleSpinBox>
+#include <QFile>
+#include <QFileDialog>
 #include <QFormLayout>
 #include <QGroupBox>
 #include <QHBoxLayout>
+#include <QJsonArray>
+#include <QJsonDocument>
 #include <QLabel>
+#include <QLineEdit>
+#include <QMessageBox>
 #include <QPushButton>
+#include <QRegularExpression>
 #include <QSignalBlocker>
 #include <QSpinBox>
 #include <QStandardItemModel>
 #include <QVBoxLayout>
+#include <limits>
 
 #include "icons.h"
 #include "line_plot_widget.h"
@@ -100,9 +109,11 @@ CalculationPanel::CalculationPanel(QWidget* parent) :
     this->combo_type = new QComboBox;
     this->combo_type->addItem("Single point", (int)JobType::SinglePoint);
     this->combo_type->addItem("Geometry optimization", (int)JobType::GeometryOptimization);
+    this->combo_type->addItem("Vibrational analysis", (int)JobType::VibrationalAnalysis);
     this->combo_type->setToolTip("Single point: solve the SCF equations for the given geometry.\n"
                                  "Geometry optimization: find the geometry with the lowest energy\n"
-                                 "(restricted Hartree-Fock only).");
+                                 "(restricted Hartree-Fock only).\n"
+                                 "Vibrational analysis: harmonic frequencies and normal modes at the given geometry.");
     form->addRow("Type:", this->combo_type);
 
     this->combo_method = new QComboBox;
@@ -137,10 +148,13 @@ CalculationPanel::CalculationPanel(QWidget* parent) :
     this->spin_multiplicity->setToolTip("Spin multiplicity 2S+1: 1 = singlet, 2 = doublet, 3 = triplet, ...");
     form->addRow("Multiplicity:", this->spin_multiplicity);
 
-    this->check_fosterboys = new QCheckBox("Foster-Boys localization");
-    this->check_fosterboys->setToolTip("Also construct localized molecular orbitals from the occupied\n"
-                                       "canonical orbitals (restricted Hartree-Fock and DFT only).");
-    form->addRow(this->check_fosterboys);
+    this->combo_localization = new QComboBox;
+    this->combo_localization->addItem("None", (int)LocalizationMethod::None);
+    for(auto method : {LocalizationMethod::FosterBoys, LocalizationMethod::PipekMezey}) {
+        this->combo_localization->addItem(localization_label(method), (int)method);
+    }
+    this->combo_localization->setToolTip("Localize the occupied canonical orbitals. UHF spin channels are localized separately.");
+    form->addRow("Localization:", this->combo_localization);
     layout->addWidget(group_calc);
 
     // ------------------------------------------------------------------
@@ -194,6 +208,112 @@ CalculationPanel::CalculationPanel(QWidget* parent) :
                                  "More points integrate the exchange-correlation energy more accurately,\n"
                                  "but take longer.");
     adv->addRow("Angular grid points:", this->combo_grid);
+
+    this->combo_eri_engine = new QComboBox;
+    this->combo_eri_engine->addItem("Cached Hellsing", "hellsing");
+    this->combo_eri_engine->addItem("Direct Hellsing", "hellsing_direct");
+    this->combo_eri_engine->addItem("Block Huzinaga", "huzinaga");
+    this->combo_eri_engine->addItem("Scalar Huzinaga", "huzinaga_scalar");
+    this->combo_eri_engine->addItem("Rys quadrature", "rys");
+    this->combo_eri_engine->addItem("Automatic", "auto");
+    adv->addRow("ERI engine:", this->combo_eri_engine);
+
+    this->combo_eri_storage = new QComboBox;
+    this->combo_eri_storage->addItem("Dense", "dense");
+    this->combo_eri_storage->addItem("Packed", "packed");
+    this->combo_eri_storage->setToolTip("Packed storage keeps only symmetry-unique electron-repulsion integrals.");
+    adv->addRow("ERI storage:", this->combo_eri_storage);
+    this->check_eri_profile = new QCheckBox("Profile a separate ERI build");
+    this->check_eri_profile->setToolTip("Build the integrals a second time to measure timings and automatic engine routes.");
+    adv->addRow(this->check_eri_profile);
+
+    this->combo_guess = new QComboBox;
+    this->combo_guess->addItem("Superposition of atomic densities", "sad");
+    this->combo_guess->addItem("Core Hamiltonian", "core");
+    adv->addRow("Initial SCF guess:", this->combo_guess);
+    this->check_stability = new QCheckBox("Check internal RHF stability");
+    this->check_stability->setChecked(true);
+    adv->addRow(this->check_stability);
+
+    this->check_gradient = new QCheckBox("Calculate nuclear energy gradient");
+    adv->addRow(this->check_gradient);
+    this->check_dipole = new QCheckBox("Calculate dipole and position integrals");
+    adv->addRow(this->check_dipole);
+    this->dipole_origin = new QWidget;
+    auto* origin_layout = new QHBoxLayout(this->dipole_origin);
+    origin_layout->setContentsMargins(0, 0, 0, 0);
+    for(size_t i = 0; i < this->origin_coords.size(); ++i) {
+        auto* coord = new QDoubleSpinBox;
+        coord->setDecimals(6);
+        coord->setRange(-1e6, 1e6);
+        coord->setPrefix(QString("xyz").mid(i, 1) + " ");
+        this->origin_coords[i] = coord;
+        origin_layout->addWidget(coord);
+    }
+    adv->addRow("Dipole origin (bohr):", this->dipole_origin);
+
+    this->vibration_step = new QDoubleSpinBox;
+    this->vibration_step->setDecimals(6);
+    this->vibration_step->setRange(1e-6, 1.0);
+    this->vibration_step->setSingleStep(0.0001);
+    this->vibration_step->setValue(0.001);
+    adv->addRow("Displacement (bohr):", this->vibration_step);
+    this->isotope_masses = new QLineEdit;
+    this->isotope_masses->setPlaceholderText("Element defaults");
+    this->isotope_masses->setToolTip("Optional masses in molecule order, separated by spaces or commas.");
+    adv->addRow("Isotope masses (u):", this->isotope_masses);
+
+    this->salc_controls = new QWidget;
+    auto* salc_layout = new QHBoxLayout(this->salc_controls);
+    salc_layout->setContentsMargins(0, 0, 0, 0);
+    auto* load_salcs = new QPushButton("Load JSON…");
+    auto* clear_salcs = new QPushButton("Clear");
+    this->label_salcs = new QLabel;
+    salc_layout->addWidget(load_salcs);
+    salc_layout->addWidget(clear_salcs);
+    salc_layout->addWidget(this->label_salcs, 1);
+    this->salc_controls->setToolTip("Load a coefficients matrix with one row per SALC and one column per atomic basis function.");
+    adv->addRow("Symmetry-adapted basis:", this->salc_controls);
+    connect(load_salcs, &QPushButton::clicked, this, [this]() {
+        const QString path = QFileDialog::getOpenFileName(this, "Open SALC coefficients", {}, "JSON files (*.json)");
+        if(path.isEmpty()) {
+            return;
+        }
+        QFile file(path);
+        if(!file.open(QIODevice::ReadOnly)) {
+            QMessageBox::warning(this, "Cannot read SALC coefficients", file.errorString());
+            return;
+        }
+        const QJsonObject input = QJsonDocument::fromJson(file.readAll()).object();
+        if(!input["coefficients"].isArray()) {
+            QMessageBox::warning(this, "Invalid SALC file", "Provide a JSON object with a coefficients matrix.");
+            return;
+        }
+        this->salcs = input;
+        this->update_state();
+    });
+    connect(clear_salcs, &QPushButton::clicked, this, [this]() {
+        this->salcs = {};
+        this->update_state();
+    });
+
+    this->combo_pm_population = new QComboBox;
+    this->combo_pm_population->addItem("Mulliken", "mulliken");
+    this->combo_pm_population->addItem("Löwdin", "lowdin");
+    adv->addRow("Pipek-Mezey populations:", this->combo_pm_population);
+    this->check_pm_frozen_core = new QCheckBox("Freeze core orbitals");
+    adv->addRow(this->check_pm_frozen_core);
+    this->spin_localization_runners = new QSpinBox;
+    this->spin_localization_runners->setRange(1, 1000);
+    adv->addRow("Localization runners:", this->spin_localization_runners);
+    this->spin_localization_seed = new QSpinBox;
+    this->spin_localization_seed->setRange(0, std::numeric_limits<int>::max());
+    this->spin_localization_seed->setValue(42);
+    adv->addRow("Localization seed:", this->spin_localization_seed);
+
+    this->label_vibration_stability = new QLabel("RHF frequencies require a stability-checked reference.");
+    this->label_vibration_stability->setWordWrap(true);
+    adv->addRow(this->label_vibration_stability);
 
     this->label_dft_note = new QLabel("PyDFT always uses DIIS acceleration, canonical orthogonalization "
                                       "and at most 100 SCF iterations.");
@@ -260,10 +380,14 @@ CalculationPanel::CalculationPanel(QWidget* parent) :
         this->update_state();
     });
     for(auto* combo : {this->combo_theory, this->combo_type, this->combo_method, this->combo_functional,
-                       this->combo_basis, this->combo_grid}) {
+                       this->combo_basis, this->combo_grid, this->combo_localization, this->combo_eri_engine,
+                       this->combo_eri_storage, this->combo_guess}) {
         connect(combo, &QComboBox::currentIndexChanged, this, &CalculationPanel::update_state);
     }
-    connect(this->check_fosterboys, &QCheckBox::toggled, this, &CalculationPanel::update_state);
+    for(auto* box : {this->check_eri_profile, this->check_stability, this->check_gradient, this->check_dipole}) {
+        connect(box, &QCheckBox::toggled, this, &CalculationPanel::update_state);
+    }
+    connect(this->isotope_masses, &QLineEdit::textChanged, this, &CalculationPanel::update_state);
 
     this->update_molecule_label();
     this->update_state();
@@ -280,17 +404,45 @@ JobSpec CalculationPanel::get_spec() const {
     spec.basis = this->combo_basis->currentData().toString();
     spec.charge = this->spin_charge->value();
     spec.multiplicity = this->spin_multiplicity->value();
-    spec.foster_boys = this->check_fosterboys->isChecked() && this->check_fosterboys->isEnabled();
+    spec.localization.method = (LocalizationMethod)this->combo_localization->currentData().toInt();
+    spec.localization.population = this->combo_pm_population->currentData().toString();
+    spec.localization.frozen_core = this->check_pm_frozen_core->isChecked();
+    spec.localization.runners = this->spin_localization_runners->value();
+    spec.localization.seed = this->spin_localization_seed->value();
     spec.itermax = this->spin_itermax->value();
     spec.tolerance = this->combo_tolerance->currentData().toDouble();
     spec.use_diis = this->check_diis->isChecked();
     spec.ortho = this->combo_ortho->currentData().toString();
     spec.gtol = this->combo_gtol->currentData().toDouble();
+    if(!spec.is_dft() && spec.type != JobType::GeometryOptimization) {
+        spec.eri_engine = this->combo_eri_engine->currentData().toString();
+        spec.eri_storage = this->combo_eri_storage->currentData().toString();
+        spec.profile_eri = this->check_eri_profile->isChecked();
+        spec.guess = this->combo_guess->currentData().toString();
+        spec.stability = spec.type == JobType::VibrationalAnalysis || spec.method != HFMethod::Restricted ||
+                         this->check_stability->isChecked();
+        spec.gradient = this->check_gradient->isChecked();
+        spec.dipole = this->check_dipole->isChecked();
+        spec.dipole_origin = {this->origin_coords[0]->value(), this->origin_coords[1]->value(),
+                              this->origin_coords[2]->value()};
+        spec.salcs = this->salcs;
+    }
+    if(spec.type == JobType::VibrationalAnalysis) {
+        spec.vibration_step = this->vibration_step->value();
+        const auto tokens = this->isotope_masses->text().split(QRegularExpression("[,\\s]+"), Qt::SkipEmptyParts);
+        for(const QString& token : tokens) {
+            bool ok = false;
+            const double mass = token.toDouble(&ok);
+            spec.isotope_masses.push_back(ok ? mass : std::numeric_limits<double>::quiet_NaN());
+        }
+    }
     return spec;
 }
 
 void CalculationPanel::set_molecule(const Molecule& mol) {
     this->molecule = mol;
+    this->salcs = {};
+    this->isotope_masses->clear();
     {
         QSignalBlocker blocker(this->spin_charge);
         this->spin_charge->setValue(0);
@@ -319,7 +471,8 @@ void CalculationPanel::load_settings(const JobResult& result) {
     } else {
         select(this->combo_method, (int)(result.is_unrestricted() ? HFMethod::Unrestricted : HFMethod::Restricted));
     }
-    select(this->combo_type, (int)(result.optimization ? JobType::GeometryOptimization : JobType::SinglePoint));
+    select(this->combo_type, (int)(result.optimization ? JobType::GeometryOptimization :
+                                   result.vibrations ? JobType::VibrationalAnalysis : JobType::SinglePoint));
     if(job.contains("basis")) {
         select(this->combo_basis, job["basis"].toString());
     }
@@ -328,7 +481,16 @@ void CalculationPanel::load_settings(const JobResult& result) {
         this->spin_charge->setValue(result.charge);
     }
     this->spin_multiplicity->setValue(result.multiplicity);
-    this->check_fosterboys->setChecked(job["foster_boys"].toBool(false));
+    const QString localizer = job["localization"].toString();
+    const auto localization = localizer == "Pipek-Mezey" ? LocalizationMethod::PipekMezey :
+                              localizer == "Foster-Boys" || job["foster_boys"].toBool() ?
+                              LocalizationMethod::FosterBoys : LocalizationMethod::None;
+    select(this->combo_localization, (int)localization);
+    const QJsonObject loc_settings = job["localization_settings"].toObject();
+    select(this->combo_pm_population, loc_settings["population"].toString("mulliken"));
+    this->check_pm_frozen_core->setChecked(loc_settings["frozen_core"].toBool());
+    this->spin_localization_runners->setValue(loc_settings["runners"].toInt(1));
+    this->spin_localization_seed->setValue(loc_settings["seed"].toInt(42));
     if(job.contains("itermax")) {
         this->spin_itermax->setValue(job["itermax"].toInt());
     }
@@ -336,6 +498,26 @@ void CalculationPanel::load_settings(const JobResult& result) {
         this->check_diis->setChecked(job["use_diis"].toBool());
     }
     select(this->combo_ortho, job["ortho"].toString("canonical"));
+    select(this->combo_tolerance, job["tolerance"].toDouble(1e-9));
+    select(this->combo_gtol, job["gtol"].toDouble(1e-5));
+    select(this->combo_eri_engine, job["eri_engine"].toString("hellsing"));
+    select(this->combo_eri_storage, job["eri_storage"].toString("dense"));
+    this->check_eri_profile->setChecked(job["profile_eri"].toBool());
+    select(this->combo_guess, job["guess"].toString("sad"));
+    this->check_stability->setChecked(job["stability"].toBool(true));
+    this->check_dipole->setChecked(job["dipole"].toBool());
+    const auto origin = job["dipole_origin"].toArray();
+    for(size_t i = 0; i < this->origin_coords.size(); ++i) {
+        this->origin_coords[i]->setValue(i < size_t(origin.size()) ? origin.at(i).toDouble() : 0.0);
+    }
+    this->check_gradient->setChecked(job["gradient"].toBool());
+    this->vibration_step->setValue(job["vibration_step"].toDouble(0.001));
+    QStringList masses;
+    for(const auto& mass : job["isotope_masses"].toArray()) {
+        masses << QString::number(mass.toDouble(), 'g', 16);
+    }
+    this->isotope_masses->setText(masses.join(", "));
+    this->salcs = job["salcs"].toObject();
 
     this->update_molecule_label();
     this->update_state();
@@ -368,27 +550,47 @@ bool CalculationPanel::is_dft() const {
 void CalculationPanel::update_state() {
     const bool dft = this->is_dft();
     const bool restricted = dft || this->combo_method->currentData().toInt() == (int)HFMethod::Restricted;
+    auto type = (JobType)this->combo_type->currentData().toInt();
+    if((dft && type != JobType::SinglePoint) || (!restricted && type == JobType::GeometryOptimization)) {
+        const QSignalBlocker blocker(this->combo_type);
+        this->combo_type->setCurrentIndex(0);
+        type = JobType::SinglePoint;
+    }
+    const bool geomopt = type == JobType::GeometryOptimization;
+    const bool vibrations = type == JobType::VibrationalAnalysis;
+    const bool hf_options = !dft && !geomopt;
+    const auto localization = (LocalizationMethod)this->combo_localization->currentData().toInt();
+    const bool pipek = localization == LocalizationMethod::PipekMezey;
 
     // Hartree-Fock (PyQInt) and DFT (PyDFT) have different settings
     set_row_visible(this->form_calc, this->combo_method, !dft);
     set_row_visible(this->form_calc, this->combo_functional, dft);
-    set_row_visible(this->form_advanced, this->spin_itermax, !dft);
-    set_row_visible(this->form_advanced, this->combo_ortho, !dft);
-    set_row_visible(this->form_advanced, this->combo_gtol, !dft);
+    set_row_visible(this->form_advanced, this->spin_itermax, hf_options);
+    set_row_visible(this->form_advanced, this->combo_ortho, hf_options);
+    set_row_visible(this->form_advanced, this->combo_gtol, geomopt);
+    set_row_visible(this->form_advanced, this->combo_tolerance, !geomopt);
     set_row_visible(this->form_advanced, this->combo_grid, dft);
-    this->check_diis->setVisible(!dft);
+    this->check_diis->setVisible(hf_options);
     this->label_dft_note->setVisible(dft);
 
-    // options that only make sense for restricted Hartree-Fock (or DFT,
-    // which is always closed-shell); PyDFT cannot optimize geometries
-    this->check_fosterboys->setEnabled(restricted && !this->running);
     set_item_enabled(this->combo_type, 1, restricted && !dft);
-    if((!restricted || dft) && this->combo_type->currentIndex() == 1) {
-        this->combo_type->setCurrentIndex(0);
+    set_item_enabled(this->combo_type, 2, !dft);
+    set_item_enabled(this->combo_localization, 2, !hf_options || this->salcs.isEmpty());
+    this->label_vibration_stability->setVisible(vibrations && restricted);
+    for(QWidget* field : std::initializer_list<QWidget*>{this->combo_eri_engine, this->combo_eri_storage,
+            this->check_eri_profile, this->combo_guess, this->check_gradient, this->check_dipole, this->salc_controls}) {
+        set_row_visible(this->form_advanced, field, hf_options);
     }
-
-    const bool geomopt = this->combo_type->currentData().toInt() == (int)JobType::GeometryOptimization;
-    this->combo_gtol->setEnabled(geomopt);
+    this->check_stability->setVisible(hf_options && restricted && !vibrations);
+    set_row_visible(this->form_advanced, this->dipole_origin, hf_options && this->check_dipole->isChecked());
+    set_row_visible(this->form_advanced, this->vibration_step, vibrations);
+    set_row_visible(this->form_advanced, this->isotope_masses, vibrations);
+    set_row_visible(this->form_advanced, this->combo_pm_population, pipek);
+    this->check_pm_frozen_core->setVisible(pipek);
+    set_row_visible(this->form_advanced, this->spin_localization_runners, localization != LocalizationMethod::None);
+    set_row_visible(this->form_advanced, this->spin_localization_seed, localization != LocalizationMethod::None);
+    this->label_salcs->setText(this->salcs.isEmpty() ? QString() :
+        QString("%1 rows").arg(this->salcs["coefficients"].toArray().size()));
 
     QString problem = this->get_spec().validate();
     if(problem.isEmpty() && dft && this->environment_ready && !this->pydft_available) {
@@ -409,7 +611,8 @@ void CalculationPanel::update_state() {
 
     for(QWidget* w : std::initializer_list<QWidget*>{
             this->button_library, this->button_open, this->combo_theory, this->combo_type, this->combo_method,
-            this->combo_functional, this->combo_basis, this->spin_charge, this->spin_multiplicity, this->group_advanced}) {
+            this->combo_functional, this->combo_basis, this->combo_localization, this->spin_charge,
+            this->spin_multiplicity, this->group_advanced}) {
         w->setEnabled(!this->running);
     }
 }
