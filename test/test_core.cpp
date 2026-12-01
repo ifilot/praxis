@@ -25,6 +25,7 @@
 #include <utility>
 
 #include <QDir>
+#include <QCheckBox>
 #include <QComboBox>
 #include <QDataStream>
 #include <QFile>
@@ -38,6 +39,7 @@
 #include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QTableWidget>
+#include <QVersionNumber>
 #include <QXmlStreamReader>
 #include <QtTest>
 
@@ -395,16 +397,18 @@ private slots:
         spec.multiplicity = 1;
         QVERIFY(!spec.validate().isEmpty());
 
-        // Foster-Boys only for RHF
+        // Unrestricted Foster-Boys needs the newer backend.
         spec.charge = 0;
-        spec.foster_boys = true;
-        QVERIFY(!spec.validate().isEmpty());
+        spec.localization.method = LocalizationMethod::FosterBoys;
+        QVERIFY(spec.validate().isEmpty());
+        QVERIFY(spec.requires_pyqint_16());
         spec.method = HFMethod::Restricted;
         QVERIFY(spec.validate().isEmpty());
+        QVERIFY(!spec.requires_pyqint_16());
 
         // no geometry optimization for a single atom
         spec.molecule = Molecule::from_xyz_string("1\nhe\nHe 0 0 0\n", "he");
-        spec.foster_boys = false;
+        spec.localization.method = LocalizationMethod::None;
         spec.type = JobType::GeometryOptimization;
         QVERIFY(!spec.validate().isEmpty());
     }
@@ -417,7 +421,7 @@ private slots:
         QCOMPARE(spec.description(), QString("SVWN5/STO-3G single point"));
 
         // Foster-Boys works on the (closed-shell) Kohn-Sham orbitals
-        spec.foster_boys = true;
+        spec.localization.method = LocalizationMethod::FosterBoys;
         QVERIFY(spec.validate().isEmpty());
 
         // PyDFT ignores the charge and only does closed-shell single points
@@ -464,15 +468,15 @@ private slots:
     void script_generation() {
         JobSpec spec;
         spec.molecule = water();
-        spec.foster_boys = true;
+        spec.localization.method = LocalizationMethod::FosterBoys;
         QString src = JobScriptWriter::generate(spec);
-        QVERIFY(src.contains("HF(mol, 'sto3g').rhf("));
+        QVERIFY(src.contains("HF(mol, 'sto3g')\nres = hf.rhf("));
         QVERIFY(src.contains("FosterBoys(res"));
-        QVERIFY(src.contains("fosterboys=fb"));
+        QVERIFY(src.contains("localization_method='Foster-Boys'"));
         QVERIFY(!src.contains("GeometryOptimization"));
         QCOMPARE(src.count("mol.add_atom("), 3);
 
-        spec.foster_boys = false;
+        spec.localization.method = LocalizationMethod::None;
         spec.method = HFMethod::Unrestricted;
         src = JobScriptWriter::generate(spec);
         QVERIFY(src.contains(".uhf("));
@@ -490,7 +494,7 @@ private slots:
         spec.molecule = water();
         spec.theory = Theory::DFT;
         spec.functional = "pbe";
-        spec.foster_boys = true;
+        spec.localization.method = LocalizationMethod::FosterBoys;
         QString src = JobScriptWriter::generate(spec);
         QVERIFY(src.contains("from pydft import DFT"));
         QVERIFY(src.contains("from pyqint import Molecule, FosterBoys"));
@@ -506,7 +510,7 @@ private slots:
         QCOMPARE(src.count("mol.add_atom("), 3);
 
         spec.angular_points = 194;
-        spec.foster_boys = false;
+        spec.localization.method = LocalizationMethod::None;
         src = JobScriptWriter::generate(spec);
         QVERIFY(src.contains("'angular_points': 194"));
         QVERIFY(src.contains("nangpts=JOB['angular_points']"));
@@ -525,17 +529,18 @@ private slots:
     }
 
     void script_localization() {
-        const QString src = JobScriptWriter::generate_localization("result.json", 7, 3);
+        const QString src = JobScriptWriter::generate_localization("result.json",
+            {LocalizationMethod::FosterBoys, "mulliken", false, 7, 3});
         QVERIFY(src.contains("from pyqint import FosterBoys"));
         QVERIFY(src.contains("res = load_result('result.json')"));
         QVERIFY(src.contains("FosterBoys(res, seed=7).run(nr_runners=3)"));
-        QVERIFY(src.contains("add_localization('result.json', fb"));
+        QVERIFY(src.contains("add_localization('result.json', localized"));
 
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
-        QVERIFY(!JobScriptWriter::write_localization_script(dir.filePath("result.json"), 42, 1).isEmpty());
+        QVERIFY(!JobScriptWriter::write_localization_script(dir.filePath("result.json"), {LocalizationMethod::FosterBoys}).isEmpty());
         QVERIFY(QFile::copy(data_file("h2o_rhf_fb.json"), dir.filePath("result.json")));
-        QVERIFY(JobScriptWriter::write_localization_script(dir.filePath("result.json"), 42, 1).isEmpty());
+        QVERIFY(JobScriptWriter::write_localization_script(dir.filePath("result.json"), {LocalizationMethod::FosterBoys}).isEmpty());
         QVERIFY(QFileInfo::exists(dir.filePath("localize.py")));
         QVERIFY(QFileInfo::exists(dir.filePath("praxis_export.py")));
     }
@@ -555,7 +560,7 @@ private slots:
         QTemporaryDir dir;
         JobSpec spec;
         spec.molecule = water();
-        spec.foster_boys = true;
+        spec.localization.method = LocalizationMethod::FosterBoys;
         QVERIFY(JobScriptWriter::write_job_directory(spec, dir.path()).isEmpty());
 
         QProcess proc;
@@ -565,7 +570,9 @@ private slots:
         QVERIFY2(proc.exitCode() == 0, proc.readAllStandardError().constData());
 
         auto res = JobResult::load(dir.filePath("result.json"));
-        QVERIFY(std::abs(res->total_energy() - (-74.9623204342175)) < 1e-6);
+        const bool updated_basis = QVersionNumber::fromString(res->pyqint_version) >= QVersionNumber(1, 5);
+        const double expected = updated_basis ? -74.9623415677 : -74.9623204342;
+        QVERIFY(std::abs(res->total_energy() - expected) < 1e-6);
         QCOMPARE(res->orbital_sets.size(), (size_t)2);
     }
 
@@ -593,14 +600,14 @@ private slots:
         auto before = JobResult::load(dir.filePath("result.json"));
         QCOMPARE(before->orbital_sets.size(), (size_t)1);
 
-        QVERIFY(JobScriptWriter::write_localization_script(dir.filePath("result.json"), 42, 1).isEmpty());
+        QVERIFY(JobScriptWriter::write_localization_script(dir.filePath("result.json"), {LocalizationMethod::FosterBoys}).isEmpty());
         proc.start(python, {"-u", "localize.py"});
         QVERIFY(proc.waitForFinished(120000));
         QVERIFY2(proc.exitCode() == 0, proc.readAllStandardError().constData());
 
         auto after = JobResult::load(dir.filePath("result.json"));
         QCOMPARE(after->orbital_sets.size(), (size_t)2);
-        QVERIFY(after->localization.present);
+        QVERIFY(!after->localizations.empty());
         QVERIFY(after->job["foster_boys"].toBool());
         QCOMPARE(after->total_energy(), before->total_energy());
 
@@ -648,18 +655,134 @@ private slots:
         QCOMPARE(res->functional, QString("svwn5"));
         QVERIFY(res->converged);
         QVERIFY(!res->pydft_version.isEmpty());
-        QVERIFY(std::abs(res->total_energy() - (-74.9258131094)) < 1e-6);
+        const bool updated_basis = QVersionNumber::fromString(res->pyqint_version) >= QVersionNumber(1, 5);
+        const double expected = updated_basis ? -74.9258399452 : -74.9258131094;
+        QVERIFY(std::abs(res->total_energy() - expected) < 1e-6);
         QCOMPARE(res->orbital_sets.size(), (size_t)1);
 
-        QVERIFY(JobScriptWriter::write_localization_script(dir.filePath("result.json"), 42, 1).isEmpty());
+        QVERIFY(JobScriptWriter::write_localization_script(dir.filePath("result.json"), {LocalizationMethod::FosterBoys}).isEmpty());
         proc.start(python, {"-u", "localize.py"});
         QVERIFY(proc.waitForFinished(120000));
         QVERIFY2(proc.exitCode() == 0, proc.readAllStandardError().constData());
 
         auto after = JobResult::load(dir.filePath("result.json"));
         QCOMPARE(after->orbital_sets.size(), (size_t)2);
-        QVERIFY(after->localization.present);
+        QVERIFY(!after->localizations.empty());
         QVERIFY(after->is_dft());
+    }
+
+    void script_end_to_end_pyqint_16() {
+        const QString python = qEnvironmentVariable("PRAXIS_TEST_PYTHON");
+        if(python.isEmpty()) {
+            QSKIP("PRAXIS_TEST_PYTHON not set");
+        }
+        QProcess proc;
+        proc.start(python, {"-c", "from pyqint import PipekMezey, build_salcs"});
+        QVERIFY(proc.waitForFinished(60000));
+        if(proc.exitCode() != 0) {
+            QSKIP("PyQInt 1.6 is required");
+        }
+
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        proc.setWorkingDirectory(dir.path());
+        const QString path = dir.filePath("result.json");
+
+        JobSpec spec;
+        spec.molecule = Molecule::from_xyz_string("2\nHydrogen\nH 0 0 0\nH 0 0 0.74\n", "Hydrogen");
+        spec.type = JobType::VibrationalAnalysis;
+        spec.gradient = true;
+        spec.dipole = true;
+        spec.dipole_origin = glm::dvec3(0, 0, 1);
+        spec.eri_storage = "packed";
+        spec.eri_engine = "auto";
+        spec.profile_eri = true;
+        spec.isotope_masses = {1.0, 2.0};
+        spec.salcs = QJsonDocument::fromJson(R"({"coefficients": [[1, 1], [1, -1]], "labels": ["sigma", "sigma*"]})").object();
+        QVERIFY(spec.validate().isEmpty());
+        QVERIFY(JobScriptWriter::write_job_directory(spec, dir.path()).isEmpty());
+        proc.start(python, {"-u", "job.py"});
+        QVERIFY(proc.waitForFinished(120000));
+        QVERIFY2(proc.exitCode() == 0, proc.readAllStandardError().constData());
+
+        const auto rhf = JobResult::load(path);
+        QVERIFY(rhf->converged);
+        QVERIFY(rhf->stable.value_or(false));
+        QCOMPARE(rhf->gradient.size(), size_t(2));
+        QVERIFY(rhf->dipole);
+        QVERIFY(glm::length(rhf->dipole->debye) < 1e-8);
+        QCOMPARE(rhf->dipole->origin.z, 1.0);
+        QVERIFY(rhf->find_matrix("position_z") != nullptr);
+        QVERIFY(rhf->eri_profile.contains("quartet_planning"));
+        QVERIFY(rhf->vibrations);
+        QCOMPARE(rhf->vibrations->frequencies.size(), size_t(1));
+        QVERIFY(rhf->vibrations->frequencies[0] > 3000.0);
+        QCOMPARE(rhf->vibrations->masses[1], 2.0);
+        QVERIFY(rhf->find_matrix("hessian") != nullptr);
+        QCOMPARE(rhf->find_matrix("hessian")->rows, 6);
+        QVERIFY(rhf->find_matrix("salc_transform") != nullptr);
+        QVERIFY(rhf->has_salcs());
+        QCOMPARE((*rhf->basis)[1].label, std::string("sigma*"));
+        const auto& odd = (*rhf->basis)[1];
+        const double left = BasisSet::evaluate_function(odd, rhf->positions[0]);
+        const double right = BasisSet::evaluate_function(odd, rhf->positions[1]);
+        QVERIFY(std::abs(left) > 0.1);
+        QVERIFY(std::abs(left + right) < 1e-10);
+        QVERIFY(glm::length(rhf->get_vibration_molecule(0, 0.5).get_atoms()[0].position -
+                            rhf->get_molecule().get_atoms()[0].position) > 0.01);
+
+        ResultsPanel panel;
+        panel.set_result(rhf, dir.path());
+        panel.show_tab("vibrations");
+        QCheckBox* animate = nullptr;
+        for(auto* box : panel.findChildren<QCheckBox*>()) {
+            if(box->text() == "Animate selected mode") {
+                animate = box;
+                break;
+            }
+        }
+        QVERIFY(animate && animate->isEnabled());
+        QSignalSpy frames(&panel, &ResultsPanel::vibration_frame_selected);
+        animate->setChecked(true);
+        QTRY_VERIFY(frames.size() >= 2);
+        QCOMPARE(frames.first()[0].toInt(), 0);
+        QVERIFY(frames[1][1].toDouble() > 0.0);
+        panel.show_tab("summary");
+        QVERIFY(!animate->isChecked());
+        QCOMPARE(frames.last()[0].toInt(), -1);
+
+        spec.salcs = {};
+        spec.isotope_masses.clear();
+        spec.charge = 1;
+        spec.multiplicity = 2;
+        spec.method = HFMethod::Unrestricted;
+        spec.profile_eri = false;
+        spec.localization = {LocalizationMethod::PipekMezey, "lowdin", true, 42, 2};
+        QVERIFY(spec.validate().isEmpty());
+        QVERIFY(JobScriptWriter::write_job_directory(spec, dir.path()).isEmpty());
+        proc.start(python, {"-u", "job.py"});
+        QVERIFY(proc.waitForFinished(120000));
+        QVERIFY2(proc.exitCode() == 0, proc.readAllStandardError().constData());
+        const auto uhf = JobResult::load(path);
+        QVERIFY(uhf->converged);
+        QVERIFY(uhf->s2 && std::abs(*uhf->s2 - 0.75) < 1e-12);
+        QCOMPARE(uhf->mulliken_spin.size(), size_t(2));
+        QCOMPARE(uhf->gradient.size(), size_t(2));
+        QVERIFY(uhf->dipole && std::abs(uhf->dipole->debye.z) > 0.1);
+        QVERIFY(uhf->vibrations && uhf->vibrations->frequencies.size() == 1);
+        QCOMPARE(uhf->orbital_sets.size(), size_t(4));
+        QVERIFY(uhf->find_orbital_set("Pipek-Mezey (β)") >= 0);
+        QCOMPARE(uhf->job["localization_settings"].toObject()["population"].toString(), QString("lowdin"));
+
+        QVERIFY(JobScriptWriter::write_localization_script(path, {LocalizationMethod::FosterBoys}).isEmpty());
+        proc.start(python, {"-u", "localize.py"});
+        QVERIFY(proc.waitForFinished(120000));
+        QVERIFY2(proc.exitCode() == 0, proc.readAllStandardError().constData());
+        const auto localized = JobResult::load(path);
+        QVERIFY(localized->find_orbital_set("Foster-Boys (β)") >= 0);
+        QVERIFY(localized->find_orbital_set("Pipek-Mezey (β)") >= 0);
+        QCOMPARE(localized->localizations.size(), size_t(4));
+        QCOMPARE(localized->total_energy(), uhf->total_energy());
     }
 
     /**
@@ -760,7 +883,7 @@ private slots:
         QCOMPARE(res->orbital_sets[0].label, QString("Canonical"));
         QCOMPARE(res->orbital_sets[0].homo(), 4);
         QCOMPARE(res->orbital_sets[1].label, QString("Foster-Boys"));
-        QVERIFY(res->localization.present);
+        QVERIFY(!res->localizations.empty());
 
         // neutral molecule: charges sum to zero
         double qm = 0.0, ql = 0.0;
@@ -842,6 +965,14 @@ private slots:
     void result_errors() {
         QVERIFY_THROWS_EXCEPTION(std::runtime_error, JobResult::parse("not json"));
         QVERIFY_THROWS_EXCEPTION(std::runtime_error, JobResult::parse("{\"schema\": 99}"));
+
+        QFile file(data_file("h2o_geomopt.json"));
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        auto root = QJsonDocument::fromJson(file.readAll()).object();
+        auto trajectory = root["optimization"].toObject();
+        trajectory["energies"] = QJsonArray();
+        root["optimization"] = trajectory;
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, JobResult::parse(QJsonDocument(root).toJson()));
     }
 
     // ------------------------------------------------------------------
@@ -939,8 +1070,7 @@ private slots:
     }
 
     // ------------------------------------------------------------------
-    // population analysis (reference values: pyqint.PopulationAnalysis of
-    // PyQInt 1.4.3, applied to the same result file)
+    // PyQInt 1.6 population analysis applied to the original result file
     // ------------------------------------------------------------------
     void population_analysis_matches_pyqint() {
         using namespace PopulationAnalysis;
@@ -951,8 +1081,10 @@ private slots:
                               0.06465670972825072, 0.0, 1.2546056460312225, 0.5292282637842698}},
             {Kind::Overlap, {-0.0005850653331922144, 0.1164840014884288, 0.15362552584584527,
                              -0.026278002411380414, 0.0, -0.7466838433755053, -0.4019747949939212}},
-            {Kind::BondIndex, {0.00017394459037625858, -0.000515505309857355, 0.31325173518340066,
-                               0.2513698309347904, 0.0, -0.492174775870477, -0.8196509098246463}},
+            {Kind::BondIndex, {-0.0006333985499276855, 0.21163175144675142, 0.49731242994637626,
+                              0.26481987691303405, 0.0, -0.475818229809823, -0.4973124299464111}},
+            {Kind::Wiberg, {0.00021698221129378163, 0.2820763986364333, 0.49518334889564497,
+                           0.2115954906659374, 0.0, -0.4938888715136305, -0.49518334889567817}},
         };
         for(const auto& ref : reference) {
             const PairPopulation pop = evaluate(*res, 0, 0, 1, ref.first);
@@ -973,7 +1105,7 @@ private slots:
         QVERIFY(evaluate(*res, 0, 0, 1, Kind::Overlap).occupied_sum > 0.0);
 
         // symmetric in the two atoms, and invariant under localization
-        for(Kind k : {Kind::Hamilton, Kind::Overlap, Kind::BondIndex}) {
+        for(Kind k : {Kind::Hamilton, Kind::Overlap, Kind::BondIndex, Kind::Wiberg}) {
             const PairPopulation ab = evaluate(*res, 0, 0, 1, k);
             const PairPopulation ba = evaluate(*res, 0, 1, 0, k);
             const PairPopulation fb = evaluate(*res, 1, 0, 1, k);
@@ -999,6 +1131,16 @@ private slots:
         QCOMPARE(alpha.spin_factor, 1.0);
         QVERIFY(alpha.occupied_sum + beta.occupied_sum < 0.0);     // O2 is bound
         QCOMPARE(evaluate(*res, 0, 0, 1, Kind::BondIndex).matrix_key, QString("density_alpha"));
+        for(const auto& [kind, expected] : {std::pair{Kind::BondIndex, 1.3248598285351507},
+                                          std::pair{Kind::Wiberg, 1.4200199714004547}}) {
+            const auto a = evaluate(*res, 0, 0, 1, kind);
+            const auto b = evaluate(*res, 1, 0, 1, kind);
+            QVERIFY(a.total_bond_index && b.total_bond_index);
+            QVERIFY(std::abs(a.occupied_sum - 0.5) < 1e-10);
+            QVERIFY(std::abs(a.occupied_sum + b.occupied_sum - expected) < 1e-10);
+            QVERIFY(std::abs(*a.total_bond_index - expected) < 1e-10);
+            QVERIFY(std::abs(*b.total_bond_index - expected) < 1e-10);
+        }
     }
 
     void orbital_frontier_labels() {

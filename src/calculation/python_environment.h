@@ -64,6 +64,7 @@ private:
 
     State state = State::Unknown;
     QString pyqint_version;
+    bool pyqint_16 = false;
     QString pydft_version;          // empty when PyDFT is not installed
     QString pydft_error;            // why PyDFT could not be imported
     QString python_version;
@@ -122,6 +123,10 @@ public:
 
     inline const QString& get_pyqint_version() const {
         return this->pyqint_version;
+    }
+
+    bool has_pyqint_16() const {
+        return is_ready() && pyqint_16;
     }
 
     inline const QString& get_pydft_version() const {

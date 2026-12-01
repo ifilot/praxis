@@ -21,6 +21,31 @@
 
 #include "job_spec.h"
 
+#include <QJsonArray>
+#include <cmath>
+
+QString localization_label(LocalizationMethod method) {
+    switch(method) {
+        case LocalizationMethod::FosterBoys: return "Foster-Boys";
+        case LocalizationMethod::PipekMezey: return "Pipek-Mezey";
+        case LocalizationMethod::None: return {};
+    }
+    return {};
+}
+
+bool JobSpec::requires_pyqint_16() const {
+    if(localization.method == LocalizationMethod::PipekMezey) {
+        return true;
+    }
+    if(is_dft()) {
+        return false;
+    }
+    return type == JobType::VibrationalAnalysis || gradient || dipole || profile_eri ||
+           eri_engine != "hellsing" || eri_storage != "dense" || guess != "sad" || !stability ||
+           !salcs.isEmpty() ||
+           (method == HFMethod::Unrestricted && localization.method != LocalizationMethod::None);
+}
+
 QString JobSpec::validate() const {
     if(this->molecule.empty()) {
         return "No molecule has been loaded.";
@@ -45,6 +70,14 @@ QString JobSpec::validate() const {
             .arg(ne % 2 == 0 ? "odd" : "even");
     }
 
+    if(localization.method != LocalizationMethod::None && localization.runners < 1) {
+        return "At least one localization runner is required.";
+    }
+    if(localization.method == LocalizationMethod::PipekMezey &&
+       localization.population != "mulliken" && localization.population != "lowdin") {
+        return "Choose Mulliken or Löwdin populations for Pipek-Mezey localization.";
+    }
+
     if(this->is_dft()) {
         return this->validate_dft();
     }
@@ -58,14 +91,66 @@ QString JobSpec::validate() const {
         return "PyQInt only supports geometry optimizations with restricted Hartree-Fock.";
     }
 
-    if(this->foster_boys && this->method != HFMethod::Restricted) {
-        return "Foster-Boys localization is only available for restricted Hartree-Fock.";
-    }
-
     if(this->type == JobType::GeometryOptimization && this->molecule.size() < 2) {
         return "A geometry optimization requires at least two atoms.";
     }
 
+    if(type == JobType::GeometryOptimization &&
+       (gradient || dipole || profile_eri || eri_engine != "hellsing" || eri_storage != "dense" ||
+        guess != "sad" || !stability || !salcs.isEmpty())) {
+        return "These Hartree-Fock options are available for single points and vibrational analyses.";
+    }
+    if(type == JobType::VibrationalAnalysis) {
+        if(molecule.size() < 2) {
+            return "A vibrational analysis requires at least two atoms.";
+        }
+        if(!std::isfinite(vibration_step) || vibration_step <= 0.0) {
+            return "The vibrational displacement must be positive and finite.";
+        }
+        if(!isotope_masses.empty() && isotope_masses.size() != molecule.size()) {
+            return "Supply one isotope mass per atom, in molecule order.";
+        }
+        for(double mass : isotope_masses) {
+            if(!std::isfinite(mass) || mass <= 0.0) {
+                return "Isotope masses must be positive and finite.";
+            }
+        }
+    }
+    if(dipole && !(std::isfinite(dipole_origin.x) && std::isfinite(dipole_origin.y) &&
+                   std::isfinite(dipole_origin.z))) {
+        return "Supply three finite dipole origin coordinates in bohr.";
+    }
+    if(!salcs.isEmpty()) {
+        if(localization.method == LocalizationMethod::PipekMezey) {
+            return "Pipek-Mezey requires an atom-centered basis.";
+        }
+        const QJsonArray rows = salcs["coefficients"].toArray();
+        const int columns = rows.isEmpty() ? 0 : rows.first().toArray().size();
+        if(columns == 0) {
+            return "The SALC file must contain a nonempty coefficients matrix.";
+        }
+        for(const auto& row : rows) {
+            if(row.toArray().size() != columns) {
+                return "SALC coefficient rows must all have the same number of columns.";
+            }
+            for(const auto& value : row.toArray()) {
+                if(!value.isDouble() || !std::isfinite(value.toDouble())) {
+                    return "SALC coefficients must be finite numbers.";
+                }
+            }
+        }
+        if(salcs.contains("labels")) {
+            const QJsonArray labels = salcs["labels"].toArray();
+            if(labels.size() != rows.size()) {
+                return "Supply one label per SALC coefficient row.";
+            }
+            for(const auto& label : labels) {
+                if(!label.isString()) {
+                    return "SALC labels must be strings.";
+                }
+            }
+        }
+    }
     return QString();
 }
 
@@ -98,6 +183,9 @@ QString JobSpec::validate_dft() const {
         return "PyDFT does not support geometry optimizations; optimize the geometry "
                "with Hartree-Fock first.";
     }
+    if(!salcs.isEmpty() || dipole || gradient || profile_eri) {
+        return "These options require Hartree-Fock (PyQInt).";
+    }
 
     if(!available_functionals().contains(this->functional)) {
         return QString("Unknown exchange-correlation functional '%1'.").arg(this->functional);
@@ -114,17 +202,18 @@ QString JobSpec::description() const {
     if(this->is_dft()) {
         QString result = QString("%1/%2 single point")
             .arg(functional_label(this->functional), basis_set_label(this->basis));
-        if(this->foster_boys) {
-            result += " + Foster-Boys";
+        if(localization.method != LocalizationMethod::None) {
+            result += " + " + localization_label(localization.method);
         }
         return result;
     }
 
     QString method_str = this->method == HFMethod::Restricted ? "RHF" : "UHF";
-    QString type_str = this->type == JobType::SinglePoint ? "single point" : "geometry optimization";
+    QString type_str = type == JobType::GeometryOptimization ? "geometry optimization" :
+                       type == JobType::VibrationalAnalysis ? "vibrational analysis" : "single point";
     QString result = QString("%1/%2 %3").arg(method_str, basis_set_label(this->basis), type_str);
-    if(this->foster_boys) {
-        result += " + Foster-Boys";
+    if(localization.method != LocalizationMethod::None) {
+        result += " + " + localization_label(localization.method);
     }
     return result;
 }

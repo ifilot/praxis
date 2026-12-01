@@ -99,6 +99,7 @@ public:
      * @brief Show a frame of a geometry optimization trajectory
      */
     void show_trajectory_frame(size_t frame);
+    void show_vibration_frame(int mode, double amplitude);
 
     /**
      * @brief Show an orbital of the current result

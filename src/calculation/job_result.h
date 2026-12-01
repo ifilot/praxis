@@ -23,6 +23,7 @@
 
 #include <map>
 #include <memory>
+#include <optional>
 #include <vector>
 
 #include <QJsonObject>
@@ -75,10 +76,24 @@ struct OptimizationTrajectory {
 };
 
 struct LocalizationInfo {
-    bool present = false;
-    double r2start = 0.0;
-    double r2final = 0.0;
+    QString method;
+    QString spin;
+    double start = 0.0;
+    double final = 0.0;
     int iterations = 0;
+    int ncore = 0;
+    QString population;
+};
+
+struct DipoleMoment {
+    glm::dvec3 debye;
+    glm::dvec3 origin;              // bohr
+};
+
+struct VibrationalAnalysis {
+    std::vector<double> frequencies;    // cm^-1
+    std::vector<double> masses;           // unified atomic mass units
+    std::vector<std::vector<glm::dvec3>> modes;
 };
 
 /**
@@ -107,6 +122,11 @@ public:
     QString method;                 // "rhf", "uhf" or "rks" (Kohn-Sham DFT)
     QString functional;             // DFT only, e.g. "svwn5"
     bool converged = true;          // false when the program reports no convergence
+    std::optional<bool> stable;
+    std::optional<double> stability_eigenvalue;
+    int stability_restarts = 0;
+    std::optional<double> s2;
+    std::optional<double> s2_exact;
     int nelec = 0;
     int nalpha = 0;
     int nbeta = 0;
@@ -119,10 +139,16 @@ public:
 
     std::vector<double> mulliken;
     std::vector<double> lowdin;
+    std::vector<double> mulliken_spin;
+    std::vector<double> lowdin_spin;
+    std::vector<glm::dvec3> gradient;      // Ht/bohr
+    std::optional<DipoleMoment> dipole;
+    std::optional<VibrationalAnalysis> vibrations;
 
     std::vector<std::pair<QString, double>> timing;
+    QJsonObject eri_profile;
 
-    LocalizationInfo localization;
+    std::vector<LocalizationInfo> localizations;
     std::unique_ptr<OptimizationTrajectory> optimization;
 
     /**
@@ -153,6 +179,12 @@ public:
      * @brief Geometry of a frame of the optimization trajectory (angstrom)
      */
     Molecule get_trajectory_molecule(size_t frame) const;
+    Molecule get_vibration_molecule(size_t mode, double amplitude) const;
+    int find_localized_set(const QString& method) const;
+
+    bool has_salcs() const {
+        return job["salcs"].isObject();
+    }
 
     inline bool is_unrestricted() const {
         return this->method == "uhf";

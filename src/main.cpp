@@ -56,7 +56,7 @@ int main(int argc, char* argv[]) {
         "Render the main window to an image file and quit (used for documentation).", "image");
     parser.addOption(opt_screenshot);
     QCommandLineOption opt_tab("results-tab",
-        "Tab of the results panel to show (summary, orbitals, diagram, charges, matrices, optimization).", "tab");
+        "Tab of the results panel to show (summary, orbitals, diagram, charges, matrices, optimization, vibrations).", "tab");
     parser.addOption(opt_tab);
     QCommandLineOption opt_show("show",
         "Window to open: gallery (orbital gallery) or bonding (bonding analysis) of a result, or log (message log). "

@@ -21,14 +21,18 @@
 
 #pragma once
 
+#include <QJsonObject>
 #include <QString>
 #include <QStringList>
+#include <glm/glm.hpp>
+#include <vector>
 
 #include "data/molecule.h"
 
 enum class JobType {
     SinglePoint,
     GeometryOptimization,
+    VibrationalAnalysis,
 };
 
 enum class HFMethod {
@@ -43,6 +47,18 @@ enum class Theory {
     HartreeFock,    // PyQInt
     DFT,            // PyDFT (Kohn-Sham density functional theory)
 };
+
+enum class LocalizationMethod { None, FosterBoys, PipekMezey };
+
+struct LocalizationSettings {
+    LocalizationMethod method = LocalizationMethod::None;
+    QString population = "mulliken";
+    bool frozen_core = false;
+    int seed = 42;
+    int runners = 1;
+};
+
+QString localization_label(LocalizationMethod method);
 
 /**
  * @brief Everything needed to set up a PyQInt or PyDFT calculation
@@ -73,10 +89,21 @@ struct JobSpec {
     // geometry optimization
     double gtol = 1e-5;
 
-    // Foster-Boys localization (restricted Hartree-Fock and DFT)
-    bool foster_boys = false;
-    int fb_seed = 42;
-    int fb_runners = 1;
+    // PyQInt 1.6 options for single points and vibrational analysis
+    QString eri_engine = "hellsing";
+    QString eri_storage = "dense";
+    bool profile_eri = false;
+    QString guess = "sad";
+    bool stability = true;
+    bool gradient = false;
+    bool dipole = false;
+    glm::dvec3 dipole_origin{0.0};     // bohr
+    double vibration_step = 1e-3;    // bohr
+    std::vector<double> isotope_masses;
+    QJsonObject salcs;
+    LocalizationSettings localization;
+
+    bool requires_pyqint_16() const;
 
     /**
      * @brief Number of electrons

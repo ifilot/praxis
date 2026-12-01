@@ -81,7 +81,7 @@ public:
      *
      * @return empty string on success, otherwise the reason for not starting
      */
-    QString start_localization(const QString& result_file, int seed = 42, int runners = 1);
+    QString start_localization(const QString& result_file, const LocalizationSettings& settings);
 
     inline bool is_running() const {
         return this->process != nullptr;

@@ -169,6 +169,8 @@ QStringList PythonEnvironment::verify_arguments() const {
         "-c",
         QString("import sys, numpy, scipy, pyqint; "
                 "print('%1' + pyqint.__version__); "
+                "print('PRAXIS_PYQINT_16=' + str(int(hasattr(pyqint, 'PipekMezey') "
+                "and hasattr(pyqint, 'build_salcs') and hasattr(pyqint.HF, 'vibrational_frequencies')))); "
                 "exec('try:\\n import pydft\\n print(\\'%2\\' + pydft.__version__)\\n"
                 "except Exception as e:\\n print(\\'%3\\' + repr(e))'); "
                 "print('%4' + sys.version.split()[0])")
@@ -192,6 +194,8 @@ void PythonEnvironment::parse_verify_output(const QString& text) {
     for(const QString& line : text.split(QRegularExpression("[\r\n]+"), Qt::SkipEmptyParts)) {
         if(line.startsWith(VERIFY_MARKER_PYQINT)) {
             this->pyqint_version = line.mid(QString(VERIFY_MARKER_PYQINT).size()).trimmed();
+        } else if(line.startsWith("PRAXIS_PYQINT_16=")) {
+            this->pyqint_16 = line.endsWith("=1");
         } else if(line.startsWith(VERIFY_MARKER_PYDFT)) {
             this->pydft_version = line.mid(QString(VERIFY_MARKER_PYDFT).size()).trimmed();
         } else if(line.startsWith(VERIFY_MARKER_PYDFT_ERROR)) {
@@ -208,6 +212,7 @@ void PythonEnvironment::check() {
     }
 
     this->pyqint_version.clear();
+    this->pyqint_16 = false;
     this->pydft_version.clear();
     this->pydft_error.clear();
     this->python_version.clear();

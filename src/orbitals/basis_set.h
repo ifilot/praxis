@@ -22,6 +22,7 @@
 #pragma once
 
 #include <string>
+#include <optional>
 #include <vector>
 #include <glm/glm.hpp>
 
@@ -37,6 +38,7 @@ struct GaussianPrimitive {
     double alpha = 0.0;     // exponent
     int l = 0, m = 0, n = 0;
     double norm = 0.0;      // normalization constant
+    std::optional<glm::dvec3> center;    // default: contraction center
 
     GaussianPrimitive() = default;
     GaussianPrimitive(double _c, double _alpha, int _l, int _m, int _n);
@@ -50,6 +52,7 @@ struct BasisFunction {
     int atom = -1;          // index of the atom this function belongs to
     std::string label;      // e.g. "O1 px"
     std::vector<GaussianPrimitive> gtos;
+    double normalization = 1.0;
 
     /**
      * @brief Largest distance (bohr) from the center where this function can

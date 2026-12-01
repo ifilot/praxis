@@ -3,7 +3,7 @@ cmake_minimum_required(VERSION 3.22)
 # IMPORTANT: must be set before project()
 set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
 
-project(praxis VERSION 0.4.0 LANGUAGES CXX)
+project(praxis VERSION 1.0.0 LANGUAGES CXX)
 
 # =========================
 # Version information
@@ -54,6 +54,7 @@ find_package(Qt6 6.2 REQUIRED COMPONENTS
     Concurrent
 )
 find_package(glm REQUIRED)
+find_package(Eigen3 REQUIRED NO_MODULE)
 
 # =========================
 # Core library (all project code except main)
@@ -78,6 +79,8 @@ target_link_libraries(praxis_core
         Qt6::OpenGL
         Qt6::OpenGLWidgets
         Qt6::Concurrent
+    PRIVATE
+        Eigen3::Eigen
 )
 
 # =========================

@@ -57,19 +57,19 @@ public:
     static QString write_job_directory(const JobSpec& spec, const QString& directory);
 
     /**
-     * @brief Generate a script that adds Foster-Boys localized orbitals to an
+     * @brief Generate a script that adds localized orbitals to an
      *        existing result file, without repeating the SCF calculation
      *
      * @param result_filename  name of the result file (in the same folder)
      */
-    static QString generate_localization(const QString& result_filename, int seed, int runners);
+    static QString generate_localization(const QString& result_filename, const LocalizationSettings& settings);
 
     /**
      * @brief Write localize.py and the helper module next to a result file
      *
      * @return empty string on success, otherwise an error message
      */
-    static QString write_localization_script(const QString& result_file, int seed, int runners);
+    static QString write_localization_script(const QString& result_file, const LocalizationSettings& settings);
 
     /**
      * @brief Quote a string as a Python string literal
@@ -78,6 +78,8 @@ public:
 
 private:
     static QString generate_dft(const JobSpec& spec);
+    static void write_localization(QTextStream& out, const LocalizationSettings& settings);
+    static QString localization_options(const LocalizationSettings& settings);
     static void write_header(QTextStream& out, const JobSpec& spec, const QString& program);
     static void write_molecule(QTextStream& out, const JobSpec& spec);
     static QString python_float(double v);

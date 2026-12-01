@@ -38,6 +38,7 @@ class QSpinBox;
 class QTabWidget;
 class QTableWidget;
 class QTextBrowser;
+class QTimer;
 class LinePlotWidget;
 class MODiagramWidget;
 
@@ -96,6 +97,12 @@ private:
     QSlider* slider_frame;
     QLabel* label_frame;
 
+    QWidget* tab_vibrations;
+    QTableWidget* table_vibrations;
+    QCheckBox* check_animate;
+    QTimer* vibration_timer;
+    int vibration_frame = 0;
+
 public:
     explicit ResultsPanel(QWidget* parent = nullptr);
 
@@ -141,6 +148,7 @@ signals:
     void grid_spacing_changed(float spacing);
     void opacity_changed(float opacity);
     void trajectory_frame_selected(int frame);
+    void vibration_frame_selected(int mode, double amplitude);
     void gallery_requested();
     void localization_requested();
     void bonding_analysis_requested();
@@ -152,6 +160,7 @@ private:
     QWidget* build_populations_tab();
     QWidget* build_matrices_tab();
     QWidget* build_optimization_tab();
+    QWidget* build_vibrations_tab();
 
     void fill_summary();
     void fill_orbital_table();
@@ -160,6 +169,7 @@ private:
     void fill_matrix();
     void export_selected_matrix();
     void fill_optimization();
+    void fill_vibrations();
 
     void update_contributions();
     void emit_orbital_selection();

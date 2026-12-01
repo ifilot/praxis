@@ -81,6 +81,18 @@ void ViewerController::show_trajectory_frame(size_t frame) {
     this->update_frame();
 }
 
+void ViewerController::show_vibration_frame(int mode, double amplitude) {
+    if(!this->result || !this->result->vibrations) {
+        return;
+    }
+    if(this->set_index >= 0) {
+        this->hide_orbital();
+    }
+    this->set_structure(mode < 0 ? this->result->get_molecule() :
+        this->result->get_vibration_molecule(size_t(mode), amplitude), false);
+    this->update_frame();
+}
+
 void ViewerController::show_orbital(int _set_index, int _orbital_index) {
     if(!this->result ||
        _set_index < 0 || _set_index >= (int)this->result->orbital_sets.size() ||

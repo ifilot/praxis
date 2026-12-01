@@ -181,7 +181,8 @@ BondAnalysisDialog::BondAnalysisDialog(std::shared_ptr<JobResult> _result, int s
     this->combo_kind = new QComboBox;
     this->combo_kind->addItem("MOHP (Hamilton population)", (int)PopulationAnalysis::Kind::Hamilton);
     this->combo_kind->addItem("MOOP (overlap population)", (int)PopulationAnalysis::Kind::Overlap);
-    this->combo_kind->addItem("MOBI (bond index)", (int)PopulationAnalysis::Kind::BondIndex);
+    this->combo_kind->addItem("MOBI (Mayer bond index)", (int)PopulationAnalysis::Kind::BondIndex);
+    this->combo_kind->addItem("MOBI (Wiberg bond index)", (int)PopulationAnalysis::Kind::Wiberg);
     lctrl->addWidget(this->combo_kind);
     lctrl->addStretch(1);
     layout->addLayout(lctrl);
@@ -440,9 +441,14 @@ void BondAnalysisDialog::update_summary() {
     if(set.spin == "alpha" || set.spin == "beta") {
         spin_note = QString(" (%1 electrons only)").arg(set.spin == "alpha" ? "α" : "β");
     }
-    this->label_summary->setText(QString("<b>Sum over the occupied orbitals%1:</b> %2 = %3%4 &rarr; %5 between %6 and %7.")
+    QString summary = QString("<b>Sum over the occupied orbitals%1:</b> %2 = %3%4 &rarr; %5 between %6 and %7.")
         .arg(spin_note, name).arg(sum, 0, 'f', 4).arg(unit.isEmpty() ? QString() : " " + unit)
-        .arg(verdict, a, b));
+        .arg(verdict, a, b);
+    if(this->population.total_bond_index) {
+        summary += QString("<br><b>Total %1 (α + β):</b> %2.")
+            .arg(PopulationAnalysis::long_name(k)).arg(*this->population.total_bond_index, 0, 'f', 4);
+    }
+    this->label_summary->setText(summary);
 
     // formula, sign convention and the equivalent PyQInt call
     const QString factor = this->population.spin_factor == 2.0 ? "2 " : QString();
@@ -461,27 +467,31 @@ void BondAnalysisDialog::update_summary() {
                       "overlap population of the pair.";
             break;
         case PopulationAnalysis::Kind::BondIndex:
-            matrix = QString("P<sub>μν</sub>") + (spin_note.isEmpty() ? "" : QString("<sup>%1</sup>").arg(set.spin == "alpha" ? "α" : "β"));
-            meaning = "A <b>positive</b> MOBI indicates bonding, a negative MOBI antibonding.";
+            meaning = "MOBI resolves the Mayer index using the density multiplied by the overlap (PS).";
+            break;
+        case PopulationAnalysis::Kind::Wiberg:
+            meaning = "MOBI resolves the Wiberg index in the Löwdin-orthogonalized atomic basis.";
             break;
     }
 
-    QString code;
-    if(set.spin == "restricted") {
-        const QString res = set.label.startsWith("Foster") ? "FosterBoys(res).run()" : "res";
-        code = QString("<br>In PyQInt: <code>PopulationAnalysis(%1).%2(%3, %4)</code> (atoms are counted from 0).")
-            .arg(res, PopulationAnalysis::pyqint_method(k))
-            .arg(this->combo_a->currentIndex()).arg(this->combo_b->currentIndex());
-    } else {
-        code = "<br>PyQInt's PopulationAnalysis only supports restricted calculations; here the α and β "
-               "orbitals are analysed separately with the spin-resolved matrices.";
+    QString args;
+    if(set.spin == "alpha" || set.spin == "beta") {
+        args += QString(", spin='%1'").arg(set.spin);
     }
-
-    this->label_explanation->setText(QString("<span style='color:gray'>%1<sub>k</sub> = %2Σ<sub>μ∈A</sub> Σ<sub>ν∈B</sub> "
-                                             "C<sub>μk</sub> %3 C<sub>νk</sub>. %4 Only occupied orbitals (bold) "
-                                             "contribute to the bond; the sum over them does not change when the "
-                                             "orbitals are localized.%5</span>")
-        .arg(name, factor, matrix, meaning, code));
+    if(k == PopulationAnalysis::Kind::Wiberg) {
+        args += ", method='lowdin'";
+    }
+    const QString res = set.label.startsWith("Foster") ? "FosterBoys(res).run()" :
+                        set.label.startsWith("Pipek") ? "PipekMezey(res).run()" : "res";
+    const QString code = QString("<br>In PyQInt 1.6: <code>PopulationAnalysis(%1).%2(%3, %4%5)</code>")
+        .arg(res, PopulationAnalysis::pyqint_method(k)).arg(this->combo_a->currentIndex())
+        .arg(this->combo_b->currentIndex()).arg(args);
+    if(!matrix.isEmpty()) {
+        meaning.prepend(QString("%1<sub>k</sub> = %2Σ<sub>μ∈A</sub> Σ<sub>ν∈B</sub> "
+                                "C<sub>μk</sub> %3 C<sub>νk</sub>. ").arg(name, factor, matrix));
+    }
+    this->label_explanation->setText(QString("<span style='color:gray'>%1 The occupied-orbital sum is invariant "
+                                             "under localization.%2</span>").arg(meaning, code));
 }
 
 void BondAnalysisDialog::show_selected_orbital() {
